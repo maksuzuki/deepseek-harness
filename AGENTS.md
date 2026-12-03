@@ -6,10 +6,11 @@ DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.
 
 この節は個人Forkの常用ブランチ `kazu/with-thinking` での作業に適用し、リポジトリ内の一般的なPR・stack運用規則より優先する。上流リポジトリの運用方針は変更しない。
 
-- 通常の修正は `kazu/with-thinking` に直接commit・pushする。PRやPR用ブランチは原則作成せず、ユーザーが明示的に指示した場合に限りPR方式を採用する。
+- 通常の修正は `kazu/with-thinking` に直接commit・pushする。PR、PR用ブランチ、Issueは、ユーザーが明示的に指示した場合に限り作成する。
 - 変更前にrepository、remote、branch、HEAD、作業ツリー、remoteとの同期を確認し、既存変更を保護する。想定と異なる場合は推測でブランチを切り替えず、状況を報告する。
 - 関連テスト・pre-push checks・可能な独立レビューを実施し、許可された変更を通常のcommit・pushで反映する。force pushや履歴書換えは行わない。
-- 上流 `shiguredo/deepseek-harness` の更新取り込み、上流向けPR、常用DSHやStrataの再起動・デプロイは別作業とし、明示的な指示なしに実施しない。
+- 実行動作を変える修正は、常用DSHでの動作確認を完了条件とする。単体テストやfakeの成功だけでは完了とせず、確認できなければ未検証と明記する。文書・コメントなど実行動作を変えない修正は対象外。
+- 実機確認に必要な常用DSHの再起動は、依頼に含まれる範囲で行い、範囲外なら事前に確認を求める。上流（`shiguredo/deepseek-harness`）の更新取り込み、上流向けPR、上記以外の再起動・デプロイは、明示的な指示なしに実施しない。
 - 完了時はcommit SHA、push先、検証結果、未検証範囲を報告する。
 
 ## Pre-stable APIs and released Session data
