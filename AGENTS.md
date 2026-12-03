@@ -10,7 +10,7 @@ DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.
 - 変更前にrepository、remote、branch、HEAD、作業ツリー、remoteとの同期を確認し、既存変更を保護する。想定と異なる場合は推測でブランチを切り替えず、状況を報告する。
 - 関連テスト・pre-push checks・可能な独立レビューを実施し、許可された変更を通常のcommit・pushで反映する。force pushや履歴書換えは行わない。
 - 実行動作を変える修正は、常用DSHでの動作確認を完了条件とする。単体テストやfakeの成功だけでは完了とせず、確認できなければ未検証と明記する。文書・コメントなど実行動作を変えない修正は対象外。
-- 実機確認に必要な常用DSHの再起動は、依頼に含まれる範囲で行い、範囲外なら事前に確認を求める。上流（`shiguredo/deepseek-harness`）の更新取り込み、上流向けPR、上記以外の再起動・デプロイは、明示的な指示なしに実施しない。
+- 実機確認に必要な常用DSHの再起動は、依頼に含まれる範囲で行い、範囲外なら事前に確認を求める。上流（`shiguredo/deepseek-harness`）の更新取り込み、上流向けPR、上記以外の再起動・デプロイは、明示的な指示なしに実施しない。常用DSH Webはユーザー単位のsystemd unit`dsh-web.service`(`systemctl`の`--user`)で起動・停止し、7910へ直接起動しない。
 - 完了時はcommit SHA、push先、検証結果、未検証範囲を報告する。
 
 ## Pre-stable APIs and released Session data
