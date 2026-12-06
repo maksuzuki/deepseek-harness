@@ -115,6 +115,21 @@ describe('retry policy fields', () => {
     }).checked).toBe(true)
   })
 
+  it('refuses to save both aliases of invalid tool arguments', async () => {
+    const { writeSettings, onClose } = setup(deepSeekNamespace({ user: { retryPolicy: {
+      mode: 'normal', retryableCodes: ['MALFORMED_TOOL_ARGUMENTS'],
+    } } }))
+    expect(screen.queryByRole('checkbox', { name: en.retryCodeInvalidToolArguments })).toBeNull()
+
+    fireEvent.change(customCode(), { target: { value: 'INVALID_TOOL_ARGUMENTS' } })
+    fireEvent.click(addCode())
+    expect(screen.getByText(en.retryCodesDuplicate)).toBeTruthy()
+    fireEvent.click(apply())
+    await settled()
+    expect(writeSettings).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('inherits by default and writes an explicitly chosen normal policy', async () => {
     const { writeSettings, onClose } = setup(deepSeekNamespace())
     expect(mode().value).toBe('')

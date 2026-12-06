@@ -58,6 +58,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function retryCodeIdentity(code: string): string {
+  return code === 'MALFORMED_TOOL_ARGUMENTS' ? 'INVALID_TOOL_ARGUMENTS' : code
+}
+
 /** Read a nested field of a plain policy object. */
 function fieldAt(value: Record<string, unknown>, path: readonly string[]): unknown {
   return path.reduce<unknown>((node, key) => isRecord(node) ? node[key] : undefined, value)
@@ -189,7 +193,9 @@ export function retryPolicyFailure(
         const stored = schema.getPath(policy, path)
         if (stored === undefined) continue
         if (schema.validate(field, stored) !== undefined) return { message: t('retryCodesInvalid'), path }
-        if (Array.isArray(stored) && new Set(stored).size !== stored.length) return { message: t('retryCodesDuplicate'), path }
+        if (Array.isArray(stored) && new Set(stored.map(retryCodeIdentity)).size !== stored.length) {
+          return { message: t('retryCodesDuplicate'), path }
+        }
       } else if (field.type === 'dict') {
         const stored = schema.getPath(policy, path)
         if (stored === undefined) continue
@@ -313,6 +319,7 @@ export function RetryPolicyEditor(props: RetryPolicyEditorProps): ReactNode {
     const selected = Array.isArray(storedCodes) ? strings(storedCodes) : inherited
     // Codes added during this edit stay listed after they are unchecked.
     const choices = [...new Set([...choicesOf(node), ...inherited, ...selected, ...added[id] ?? []])]
+      .filter(code => code !== 'INVALID_TOOL_ARGUMENTS' || !selected.includes('MALFORMED_TOOL_ARGUMENTS') || selected.includes(code))
     const invalid = invalidAt(path)
     const select = (next: readonly string[]): void => {
       // Selecting exactly the inherited codes keeps the field inherited.

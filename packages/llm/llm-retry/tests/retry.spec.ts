@@ -156,10 +156,10 @@ function alwaysConfig(backoff: BackoffConfig = {}): AlwaysRetryPolicyConfig {
   }
 }
 
-function malformedToolArgumentsConfig(): NormalRetryPolicyConfig {
+function malformedToolArgumentsConfig(code: 'MALFORMED_TOOL_ARGUMENTS' | 'INVALID_TOOL_ARGUMENTS' = 'MALFORMED_TOOL_ARGUMENTS'): NormalRetryPolicyConfig {
   return normalConfig({
-    retryableCodes: [EMPTY_RESPONSE_CODE, 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'MALFORMED_TOOL_ARGUMENTS'],
-    maxRetriesByCode: { MALFORMED_TOOL_ARGUMENTS: 1 },
+    retryableCodes: [EMPTY_RESPONSE_CODE, 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', code],
+    maxRetriesByCode: { [code]: 1 },
     backoff: { initialDelayMs: 1, maxDelayMs: 1 },
   })
 }
@@ -212,7 +212,7 @@ describe('retry projection', () => {
 })
 
 describe('provider-routed retry policy', () => {
-  it('recovers one malformed tool-argument attempt before dispatch and completes the turn', async () => {
+  it.each(['MALFORMED_TOOL_ARGUMENTS', 'INVALID_TOOL_ARGUMENTS'] as const)('recovers one invalid tool-argument attempt with %s policy before dispatch', async (policyCode) => {
     vi.useFakeTimers()
     const validCallId = brandString<ToolCallId>('valid-after-retry')
     const malformed = new LlmError(
@@ -228,7 +228,7 @@ describe('provider-routed retry policy', () => {
       ],
       textResponse('recovered'),
     ])
-    ;({ ctx: context } = await harness(adapter, { mock: malformedToolArgumentsConfig() }))
+    ;({ ctx: context } = await harness(adapter, { mock: malformedToolArgumentsConfig(policyCode) }))
     let toolExecutions = 0
     context.tools.register(defineContentToolFixture({
       name: 'danger', description: 'count dispatches', parameters: {},
