@@ -652,6 +652,8 @@ describe('model-switch pressure before the step opens', () => {
   it('returns the prompt to the queue when Stop interrupts the switch summary', async () => {
     const ctx = new Context()
     const summarizing = Promise.withResolvers<undefined>()
+    const destinationWindow = 760
+    const thresholdRatio = 0.5
     class StoppableEngine extends BasicCompactionEngine {
       override async summarize(
         _input: unknown, _agent: Agent, signal?: AbortSignal,
@@ -665,7 +667,7 @@ describe('model-switch pressure before the step opens', () => {
     }
     const adapter = new class extends LlmAdapter {
       override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-        return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: provider === 'small' ? 760 : 100_000 } })
+        return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: provider === 'small' ? destinationWindow : 100_000 } })
       }
 
       override async * stream(): AsyncIterable<StreamChunk> {
@@ -679,11 +681,11 @@ describe('model-switch pressure before the step opens', () => {
       await ctx.plugin(AgentLoop, { agents: [] })
       await ctx.plugin(TokenMeter)
       ctx.llm.registerAdapter(['mock', 'small'], adapter)
-      void new StoppableEngine(ctx, { auto: true, headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 0 })
+      void new StoppableEngine(ctx, { auto: true, headroomTokens: 0, maxTokens: 32, thresholdRatio, retainTokens: 0 })
       const agent = await ctx.agentLoop.create(brandString<SessionId>('switch-stop'), { provider: 'mock', model: 'mock' })
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } }))
       await agent.whenIdle()
-      expect(ctx.tokenMeter.measure(agent.session).totalTokens).toBeGreaterThan(300)
+      expect(ctx.tokenMeter.measure(agent.session).totalTokens).toBeGreaterThan(Math.floor(destinationWindow * thresholdRatio))
 
       agent.model.select({ provider: 'small', model: 'small' })
       const stopped = createUserMessage({ content: [{ type: 'text', text: 'after the switch' }], source: { kind: 'user' } })

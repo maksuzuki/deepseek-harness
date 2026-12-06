@@ -54,6 +54,35 @@ describe('provider retry policy', () => {
     })
   })
 
+  it('resolves the legacy invalid tool arguments code in both retry fields', () => {
+    const policy = resolveRetryPolicy({
+      mode: 'normal',
+      retryableCodes: ['MALFORMED_TOOL_ARGUMENTS'],
+      maxRetriesByCode: { MALFORMED_TOOL_ARGUMENTS: 1 },
+    }, 'provider.retryPolicy')
+    expect(policy).toMatchObject({
+      retryableCodes: ['INVALID_TOOL_ARGUMENTS'],
+      maxRetriesByCode: { INVALID_TOOL_ARGUMENTS: 1 },
+    })
+    expect(resolveRetryPolicy({
+      mode: 'normal',
+      retryableCodes: ['INVALID_TOOL_ARGUMENTS'],
+      maxRetriesByCode: { MALFORMED_TOOL_ARGUMENTS: 1 },
+    }, 'provider.retryPolicy')).toMatchObject({ maxRetriesByCode: { INVALID_TOOL_ARGUMENTS: 1 } })
+  })
+
+  it('rejects conflicting legacy and current retry codes', () => {
+    expect(() => resolveRetryPolicy({
+      mode: 'normal',
+      retryableCodes: ['MALFORMED_TOOL_ARGUMENTS', 'INVALID_TOOL_ARGUMENTS'],
+    }, 'provider.retryPolicy')).toThrow(/duplicates/)
+    expect(() => resolveRetryPolicy({
+      mode: 'normal',
+      retryableCodes: ['INVALID_TOOL_ARGUMENTS'],
+      maxRetriesByCode: { MALFORMED_TOOL_ARGUMENTS: 1, INVALID_TOOL_ARGUMENTS: 2 },
+    }, 'provider.retryPolicy')).toThrow(/duplicate legacy aliases/)
+  })
+
   it('resolves always mode with default backoff', () => {
     expect(resolveRetryPolicy({ mode: 'always' }, 'provider.retryPolicy')).toEqual({
       mode: 'always',

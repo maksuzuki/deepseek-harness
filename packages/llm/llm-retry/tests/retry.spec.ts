@@ -158,8 +158,8 @@ function alwaysConfig(backoff: BackoffConfig = {}): AlwaysRetryPolicyConfig {
 
 function malformedToolArgumentsConfig(): NormalRetryPolicyConfig {
   return normalConfig({
-    retryableCodes: [EMPTY_RESPONSE_CODE, 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', MALFORMED_TOOL_ARGUMENTS_CODE],
-    maxRetriesByCode: { [MALFORMED_TOOL_ARGUMENTS_CODE]: 1 },
+    retryableCodes: [EMPTY_RESPONSE_CODE, 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'MALFORMED_TOOL_ARGUMENTS'],
+    maxRetriesByCode: { MALFORMED_TOOL_ARGUMENTS: 1 },
     backoff: { initialDelayMs: 1, maxDelayMs: 1 },
   })
 }

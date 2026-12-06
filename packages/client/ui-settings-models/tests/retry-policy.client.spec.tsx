@@ -106,6 +106,15 @@ const failure = () => {
 const settled = () => act(() => new Promise<void>((resolve) => { setTimeout(resolve, 0) }))
 
 describe('retry policy fields', () => {
+  it('labels a stored legacy invalid-tool-arguments code as legacy', () => {
+    setup(deepSeekNamespace({ user: { retryPolicy: {
+      mode: 'normal', retryableCodes: ['MALFORMED_TOOL_ARGUMENTS'],
+    } } }))
+    expect(screen.getByRole<HTMLInputElement>('checkbox', {
+      name: en.retryCodeMalformedToolArguments,
+    }).checked).toBe(true)
+  })
+
   it('inherits by default and writes an explicitly chosen normal policy', async () => {
     const { writeSettings, onClose } = setup(deepSeekNamespace())
     expect(mode().value).toBe('')

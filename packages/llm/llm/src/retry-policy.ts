@@ -16,6 +16,12 @@ const DEFAULT_MAX_RETRIES = 5
 const DEFAULT_INITIAL_DELAY_MS = 500
 const DEFAULT_MAX_DELAY_MS = 10_000
 const DEFAULT_JITTER_RATIO = 0.1
+const LEGACY_INVALID_TOOL_ARGUMENTS_CODE = 'MALFORMED_TOOL_ARGUMENTS'
+const INVALID_TOOL_ARGUMENTS_CODE = 'INVALID_TOOL_ARGUMENTS'
+
+function canonicalRetryCode(code: string): string {
+  return code === LEGACY_INVALID_TOOL_ARGUMENTS_CODE ? INVALID_TOOL_ARGUMENTS_CODE : code
+}
 const DEFAULT_RETRYABLE_CODES: readonly BuiltinLlmFailureCode[] = Object.freeze([
   EMPTY_RESPONSE_CODE,
   'INVALID_TOOL_ARGUMENTS',
@@ -41,9 +47,9 @@ export interface NormalRetryPolicyConfig {
   mode: 'normal'
   /** Maximum eligible retries after the first request (default 5). */
   maxRetries?: number
-  /** Stable failure codes eligible for this policy. */
+  /** Stable failure codes eligible for this policy; legacy `MALFORMED_TOOL_ARGUMENTS` resolves to `INVALID_TOOL_ARGUMENTS`. */
   retryableCodes?: string[]
-  /** Per-code retry limits; each listed code must also appear in `retryableCodes`. */
+  /** Per-code retry limits; each listed code must also appear in `retryableCodes`, including through the legacy alias. */
   maxRetriesByCode?: Record<string, number>
   /** Local exponential-backoff and jitter configuration. */
   backoff?: BackoffConfig
@@ -176,28 +182,35 @@ export function resolveRetryPolicy(
     case 'normal': {
       validateKeys(config, NORMAL_POLICY_KEYS, path)
       const maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES
-      const retryableCodes = config.retryableCodes ?? [...DEFAULT_RETRYABLE_CODES]
-      const maxRetriesByCode = config.maxRetriesByCode ?? {}
+      const configuredCodes = config.retryableCodes ?? [...DEFAULT_RETRYABLE_CODES]
+      const configuredLimits = config.maxRetriesByCode ?? {}
       if (!Number.isSafeInteger(maxRetries) || maxRetries < 0) {
         throw new Error(`${path}.maxRetries must be a non-negative safe integer`)
       }
-      if (retryableCodes.length === 0) {
+      if (configuredCodes.length === 0) {
         throw new Error(`${path}.retryableCodes must not be empty`)
       }
-      if (retryableCodes.some(code => typeof code !== 'string' || code.length === 0)) {
+      if (configuredCodes.some(code => typeof code !== 'string' || code.length === 0)) {
         throw new Error(`${path}.retryableCodes must contain only non-empty strings`)
       }
+      const retryableCodes = configuredCodes.map(canonicalRetryCode)
       if (new Set(retryableCodes).size !== retryableCodes.length) {
-        throw new Error(`${path}.retryableCodes must not contain duplicates`)
+        throw new Error(`${path}.retryableCodes must not contain duplicates, including legacy aliases`)
       }
-      for (const [code, limit] of Object.entries(maxRetriesByCode)) {
+      const maxRetriesByCode: Record<string, number> = {}
+      for (const [code, limit] of Object.entries(configuredLimits)) {
         if (code.length === 0) throw new Error(`${path}.maxRetriesByCode keys must be non-empty strings`)
         if (!Number.isSafeInteger(limit) || limit < 0) {
           throw new Error(`${path}.maxRetriesByCode.${code} must be a non-negative safe integer`)
         }
-        if (!retryableCodes.includes(code)) {
+        const canonicalCode = canonicalRetryCode(code)
+        if (!retryableCodes.includes(canonicalCode)) {
           throw new Error(`${path}.maxRetriesByCode.${code} must name a code in retryableCodes`)
         }
+        if (Object.hasOwn(maxRetriesByCode, canonicalCode)) {
+          throw new Error(`${path}.maxRetriesByCode must not contain duplicate legacy aliases`)
+        }
+        maxRetriesByCode[canonicalCode] = limit
       }
       return Object.freeze({
         mode: 'normal',

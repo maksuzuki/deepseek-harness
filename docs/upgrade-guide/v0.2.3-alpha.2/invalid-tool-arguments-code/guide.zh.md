@@ -11,7 +11,7 @@ description: "pi-ai 路由返回的无效工具参数改为以 INVALID_TOOL_ARGU
 
 pi-ai 路由返回的工具调用，如果其完成的参数不是合法 JSON 或不是 JSON 对象，DSH 会在 LLM 错误 finish 和失败轮次的 `turn/end` 错误中报告 `INVALID_TOOL_ARGUMENTS`。此前报告的是 `MALFORMED_RESPONSE`。
 
-默认的 normal 重试策略现在在 `retryableCodes` 中包含 `INVALID_TOOL_ARGUMENTS`，因此请求会重新发送，而不是结束本轮。显式设置了 `retryableCodes` 的 `retryPolicy` 保留其列表。
+默认的 normal 重试策略现在在 `retryableCodes` 中包含 `INVALID_TOOL_ARGUMENTS`，因此请求会重新发送，而不是结束本轮。显式设置了 `retryableCodes` 的 `retryPolicy` 保留其列表；该列表或 `maxRetriesByCode` 中已存的 `MALFORMED_TOOL_ARGUMENTS` 会解析为 `INVALID_TOOL_ARGUMENTS`。
 
 ## 迁移
 

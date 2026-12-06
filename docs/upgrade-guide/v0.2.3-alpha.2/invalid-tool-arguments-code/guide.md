@@ -11,7 +11,7 @@ English | [中文](guide.zh.md)
 
 When a pi-ai route returns a tool call whose completed arguments are invalid JSON or not a JSON object, DSH reports `INVALID_TOOL_ARGUMENTS` in the LLM error finish and in the failed turn's `turn/end` error. Previously, it reported `MALFORMED_RESPONSE`.
 
-The default normal retry policy now lists `INVALID_TOOL_ARGUMENTS` in `retryableCodes`, so the request is sent again instead of ending the turn. A `retryPolicy` that sets `retryableCodes` explicitly keeps its list.
+The default normal retry policy now lists `INVALID_TOOL_ARGUMENTS` in `retryableCodes`, so the request is sent again instead of ending the turn. A `retryPolicy` that sets `retryableCodes` explicitly keeps its list; a stored `MALFORMED_TOOL_ARGUMENTS` entry in that list or `maxRetriesByCode` resolves to `INVALID_TOOL_ARGUMENTS`.
 
 ## Migration
 

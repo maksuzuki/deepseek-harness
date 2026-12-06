@@ -16,7 +16,7 @@ import {
   resolveTargetPolicy,
 } from '@deepseek-ai/dsh-compaction-basic/src/config.ts'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
-import LlmRuntime, { createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter, createMessage } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter, LlmError, createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock,
@@ -1538,6 +1538,7 @@ describe('default one-shot summarizer', () => {
 
     expect(adapter.lastOptions).not.toHaveProperty('system')
     expect(adapter.lastOptions?.tools).toEqual(tools)
+    expect(adapter.lastOptions?.toolChoice).toBe('none')
     expect(adapter.lastOptions?.messages.slice(0, -1)).toEqual(prefix)
     const instruction = adapter.lastOptions?.messages.at(-1)
     expect(instruction).toMatchObject({ role: 'user' })
@@ -1594,9 +1595,16 @@ describe('default one-shot summarizer', () => {
       sessionId: session.id,
       toolHistory: session.toolHistory(),
       purpose: 'compaction',
+      toolChoice: 'none',
     })
     const instruction = adapter.lastOptions?.messages.at(-1)?.content[0]
-    expect(instruction?.type === 'text' ? instruction.text : '').toContain('## Primary Request and Intent')
+    const instructionText = instruction?.type === 'text' ? instruction.text : ''
+    expect(instructionText).toContain('## Primary Request and Intent')
+    expect(instructionText).toContain('must fit within the request output cap and must never exceed 2,000 output tokens.')
+    expect(instructionText).toContain('Never exceed either token limit.')
+    expect(instructionText).toContain('reduce each unfinished-work entry to the minimum facts and identifiers required')
+    expect(instructionText).toContain('Within those limits, preserve the user’s final goal')
+    expect(instructionText).not.toContain('keep essential facts even if more space is needed')
   })
 
   it('replays the conversation prefix and appends the instruction as the final message', async () => {
@@ -1632,6 +1640,7 @@ describe('default one-shot summarizer', () => {
     const lastText = last?.type === 'text' ? last.text : ''
     expect(lastText).toContain('Write concise English engineering prose.')
     expect(lastText).toContain('The complete checkpoint must fit within the request output cap')
+    expect(lastText).toContain('Merge duplicates and summarize completed work in one line.')
     expect(lastText).toContain('## Primary Request and Intent')
   })
 
@@ -1875,6 +1884,20 @@ describe('default one-shot summarizer', () => {
       .rejects.toThrow(/no text summary content/)
   })
 
+  it.each([
+    [[], 'text=0, reasoning=0, toolCalls=0, textCharacters=0'],
+    [[{ type: 'reasoning', text: 'private' }], 'text=0, reasoning=1, toolCalls=0, textCharacters=0'],
+    [[{ type: 'tool-call', id: brandString<ToolCallId>('unexpected'), name: 'x', arguments: '{"secret":"hidden"}' }], 'text=0, reasoning=0, toolCalls=1, textCharacters=0'],
+    [[{ type: 'text', text: '   ' }], 'text=1, reasoning=0, toolCalls=0, textCharacters=0'],
+  ] as const)('rejects non-summary output with safe diagnostics %#', async (blocks, counts) => {
+    const { adapter, compact } = await summarizerHarness(blocks)
+    adapter.usage = { inputTokens: 12, outputTokens: 3 }
+    const session = conversation(1)
+    await expect(compact.runSummarize(promptInput('history'), agent(session, MODEL)))
+      .rejects.toThrow(`no text summary content (finish=stop, ${counts}, inputTokens=12, outputTokens=3, maxTokens=65536)`)
+    expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
+  })
+
   it('rejects image summary output instead of silently dropping it', async () => {
     const { compact } = await summarizerHarness([
       {
@@ -2072,6 +2095,7 @@ describe('model-switch pressure', () => {
 
   it('stops after the destination retry budget while retaining completed checkpoints', async () => {
     const { ctx, adapter } = harness({ compactionRetries: 2 })
+    const logs = captureStructuredLogs(ctx)
     const calls = vi.spyOn(adapter, 'stream')
     for (const length of [1_600, 1_500, 1_400]) {
       const summary = new ScriptedAdapter([{ type: 'text', text: 'm'.repeat(length) }])
@@ -2087,6 +2111,18 @@ describe('model-switch pressure', () => {
     expect(session.requestHeader()).toEqual(previous)
     expect(session.snapshotEvents().filter(event => event.type === 'compaction/summary')).toHaveLength(3)
     expect(session.snapshotEvents().filter(event => event.type === 'compaction/end')).toHaveLength(3)
+    expect(logs('compaction.pressure.decision')).toEqual([expect.objectContaining({
+      decision: 'compact', reason: 'threshold-reached', attempt: 1,
+    })])
+    expect(logs('compaction.pressure.attempt')).toEqual([
+      expect.objectContaining({ decision: 'compact', reason: 'threshold-still-reached', attempt: 2 }),
+      expect.objectContaining({ decision: 'compact', reason: 'threshold-still-reached', attempt: 3 }),
+    ])
+    expect(logs('compaction.pressure.result')).toEqual([
+      expect.objectContaining({ success: true, outcome: 'retry-required', attempt: 1 }),
+      expect.objectContaining({ success: true, outcome: 'retry-required', attempt: 2 }),
+      expect.objectContaining({ success: true, outcome: 'retries-exhausted', attempt: 3 }),
+    ])
   })
 
   it('retains an explicit summary target when switching models', async () => {
@@ -2102,6 +2138,9 @@ describe('model-switch pressure', () => {
     const selected = { provider: 'small', model: 'small' }
     await request(ctx, Session.create(brandString<SessionId>('initial-switch')), selected)
     await request(ctx, conversation(4), { provider: MODEL, model: MODEL })
+    for (const config of [{ provider: '', model: 'small' }, { provider: 'small', model: '' }]) {
+      await expect(request(ctx, conversation(4), config)).resolves.toEqual(config)
+    }
     await request(ctx, conversation(1), selected)
     await request(ctx, conversation(4), selected, AbortSignal.abort('cancelled'))
     expect(adapter.lastOptions).toBeUndefined()
@@ -2150,12 +2189,16 @@ describe('model-switch pressure', () => {
 
   it('reports a non-Error capacity failure without changing the route', async () => {
     const { ctx } = harness()
+    const logs = captureStructuredLogs(ctx)
     vi.spyOn(ctx.llm, 'resolveModelInfo').mockRejectedValueOnce('capacity lookup unavailable')
     const session = conversation(4)
     const switching = request(ctx, session, { provider: 'small', model: 'small' })
     await expect(switching).rejects.toMatchObject({ code: 'MODEL_SWITCH_COMPACTION_FAILED' })
     await expect(switching).rejects.toThrow('capacity lookup unavailable')
     expect(session.requestHeader()?.config.provider).toBe(MODEL)
+    expect(logs('compaction.pressure.decision')).toEqual([expect.objectContaining({
+      trigger: 'model-switch', decision: 'error', reason: 'model-info-resolution-failed',
+    })])
   })
 
   it('preserves cancellation while resolving the destination capacity', async () => {
@@ -2640,8 +2683,24 @@ describe('automatic listener and loader composition', () => {
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
   })
 
+  it.each([
+    Object.assign(new Error('summarization truncated at the token cap'), { code: 'MAX_TOKENS' }),
+    new LlmError('summary request exhausted its context', CONTEXT_WINDOW_EXCEEDED_CODE),
+  ])('stops proactive admission after an incomplete summary (%s)', async (failure) => {
+    const ctx = createContext()
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0, maxTokens: 8192, thresholdRatio: 0.5, retainTokens: 180,
+    })
+    compact.error = failure
+    await expect(preStep(ctx, agent(conversation(4), MODEL))).rejects.toMatchObject({
+      code: CONTEXT_WINDOW_EXCEEDED_CODE,
+      cause: failure,
+    })
+  })
+
   it('warns once per routed target when proactive pressure has no context metadata', async () => {
     const ctx = createContext()
+    const logs = captureStructuredLogs(ctx)
     const warnings: string[] = []
     ctx.logger.warn = ((message: string) => void warnings.push(message)) as typeof ctx.logger.warn
     vi.spyOn(ctx.llm, 'resolveModelInfo').mockImplementation((provider, model) => Promise.resolve({
@@ -2662,6 +2721,10 @@ describe('automatic listener and loader composition', () => {
 
     expect(warnings).toEqual([
       expect.stringContaining(`no context capacity for ${MODEL}/${MODEL}`),
+    ])
+    expect(logs('compaction.pressure.decision')).toEqual([
+      expect.objectContaining({ decision: 'error', reason: 'context-policy-resolution-failed' }),
+      expect.objectContaining({ decision: 'error', reason: 'context-policy-resolution-failed' }),
     ])
   })
 
@@ -2713,6 +2776,7 @@ describe('automatic listener and loader composition', () => {
 
   it('force-compacts below normal pressure for canonical overflow and retries only after replacement', async () => {
     const ctx = createContext(10_000)
+    const logs = captureStructuredLogs(ctx)
     void new TestCompactionEngine(ctx, {
       headroomTokens: 0,
       maxTokens: 8192,
@@ -2730,10 +2794,19 @@ describe('automatic listener and loader composition', () => {
     expect(session.surface.replaceGeneration).toBe(beforeGeneration + 1)
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
     expect(session.surface.nodes).toContain(retainedSeq)
+    const decisions = logs('compaction.pressure.decision')
+    expect(decisions).toEqual([expect.objectContaining({
+      trigger: 'provider-overflow', decision: 'recover', reason: 'provider-confirmed-overflow',
+    })])
+    expect(typeof decisions[0]!.estimatedTotalTokens).toBe('number')
+    const results = logs('compaction.pressure.result')
+    expect(results).toEqual([expect.objectContaining({ success: true, outcome: 'compaction-recovery' })])
+    expect(typeof results[0]!.netReductionTokens).toBe('number')
   })
 
   it('authorizes overflow retry when pruning alone advances an indivisible surface', async () => {
     const ctx = createContext(10_000)
+    const logs = captureStructuredLogs(ctx)
     void new ToolResultPruner(ctx, {
       thresholdChars: 100,
       headChars: 20,
@@ -2751,6 +2824,9 @@ describe('automatic listener and loader composition', () => {
     expect(session.surface.replaceGeneration).toBe(1)
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
     expect(compact.calls).toHaveLength(0)
+    expect(logs('compaction.pressure.result')).toEqual([expect.objectContaining({
+      success: true, outcome: 'prune-only-recovery',
+    })])
   })
 
   it('continues overflow recovery with summarization on the pruned surface', async () => {
@@ -2776,6 +2852,7 @@ describe('automatic listener and loader composition', () => {
 
   it('retries from a durable prune when later overflow summarization throws', async () => {
     const ctx = createContext(10_000)
+    const logs = captureStructuredLogs(ctx)
     const warnings: string[] = []
     ctx.logger.warn = ((message: string) => void warnings.push(message)) as typeof ctx.logger.warn
     void new ToolResultPruner(ctx, {
@@ -2798,6 +2875,9 @@ describe('automatic listener and loader composition', () => {
     expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
       .toMatchObject({ error: 'summary unavailable after prune' })
     expect(warnings).toContainEqual(expect.stringContaining('retrying from the replacement surface'))
+    expect(logs('compaction.pressure.result')).toEqual([expect.objectContaining({
+      success: false, outcome: 'prune-only-recovery',
+    })])
   })
 
   it('lets cancellation win when summary throws after a durable prune', async () => {
@@ -2845,6 +2925,7 @@ describe('automatic listener and loader composition', () => {
 
   it('does not retry when a backend reports success without replacing the surface', async () => {
     const ctx = createContext()
+    const logs = captureStructuredLogs(ctx)
     const compact = new TestCompactionEngine(ctx)
     const session = conversation(2)
     const fakeResult: CompactionResult = {
@@ -2861,6 +2942,9 @@ describe('automatic listener and loader composition', () => {
 
     expect(await recover(ctx, agent(session, MODEL), overflow())).toBe(false)
     expect(session.surface.replaceGeneration).toBe(0)
+    expect(logs('compaction.pressure.result')).toEqual([expect.objectContaining({
+      success: false, outcome: 'no-reduction',
+    })])
   })
 
   it('does not retry when a replacement does not reduce the measured request budget', async () => {
@@ -2968,6 +3052,7 @@ describe('automatic listener and loader composition', () => {
 
   it('preserves the original provider error when recovery throws', async () => {
     const ctx = createContext()
+    const logs = captureStructuredLogs(ctx)
     const warnings: string[] = []
     ctx.logger.warn = ((message: string) => void warnings.push(message)) as typeof ctx.logger.warn
     const compact = new TestCompactionEngine(ctx)
@@ -2980,6 +3065,9 @@ describe('automatic listener and loader composition', () => {
       code: CONTEXT_WINDOW_EXCEEDED_CODE,
     })
     expect(warnings).toContainEqual(expect.stringContaining('preserving the original request error'))
+    expect(logs('compaction.pressure.result')).toEqual([expect.objectContaining({
+      success: false, outcome: 'recovery-failed',
+    })])
   })
 
   it('delegates once when overflow recovery throws a non-Error value', async () => {

@@ -82,7 +82,7 @@ function completeRoute(route: { provider?: string; model?: string } | undefined)
  * caller set it, so the destination adapter materializes its own defaults.
  */
 function switchedHeader(previous: EpochHeader | undefined, selection: Readonly<ModelSelection>): EpochHeader | undefined {
-  if (previous === undefined || completeRoute(previous.config) === undefined) return undefined
+  if (previous === undefined || completeRoute(previous.config) === undefined || completeRoute(selection) === undefined) return undefined
   if (previous.config.provider === selection.provider && previous.config.model === selection.model) return undefined
   const config: LlmCallConfig = { ...previous.config, ...selection }
   if (selection.reasoningEffort === undefined) delete config.reasoningEffort
