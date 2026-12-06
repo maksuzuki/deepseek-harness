@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: loads the conversation-owned 'conversation.input.left' declaration.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { GuardIcon } from './GuardIcon.tsx'

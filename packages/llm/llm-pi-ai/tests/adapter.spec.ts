@@ -99,11 +99,13 @@ async function harness(baseURL: string, overrides: Record<string, unknown> = {})
 function adapterOf(
   providers: Record<string, LlmPiAi.PiAiProviderProfile>,
   apiKey: string | undefined = 'test-key',
+  refreshOAuth?: (provider: string) => Promise<'refreshed' | 'failed' | 'unsupported'>,
 ): PiAiAdapter {
   return new PiAiAdapter({
     profiles: () => resolveProfiles(providers),
     resolveApiKey: () => Promise.resolve(apiKey),
     auth: memoryAuth(),
+    ...refreshOAuth === undefined ? {} : { refreshOAuth },
   })
 }
 
@@ -457,7 +459,7 @@ describe('PiAiAdapter provider routing', () => {
     expect(readImageRequest).toHaveBeenCalledWith(ref, {
       width: 1,
       height: 1,
-      maxBytes: 1024 * 1024,
+      maxImageBytes: 786_432, imageTargetBytes: 786_432,
     }, expect.any(AbortSignal))
     expect(JSON.stringify(server.requests[0])).toContain(MODEL_IMAGE_PATH)
     expect(server.paths).toEqual(['/v1/responses'])
@@ -564,6 +566,143 @@ describe('PiAiAdapter provider routing', () => {
     })
     const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
     expect(result.finish).toEqual({ kind: 'error', failure: { message: `500 ${body}`, code: 'SERVER' } })
+  })
+
+  describe('rejected OAuth sign-in', () => {
+    const invalidated = JSON.stringify({
+      error: { message: 'Encountered invalidated oauth token for user, failing request' },
+    })
+
+    /** A keyless route that authenticates with a request header rather than `apiKeyEnv`. */
+    const keylessGateway = (url: string) => ({
+      gateway: {
+        api: 'openai-completions',
+        baseURL: url,
+        headers: { authorization: 'Bearer fixture' },
+        models: [{ id: 'gateway-model' }],
+      },
+    })
+
+    /** Mount one direct adapter over its mock endpoint. */
+    const mounting = async (
+      url: string,
+      refresh?: (provider: string) => Promise<'refreshed' | 'failed' | 'unsupported'>,
+    ): Promise<Context> => {
+      const ctx = new Context()
+      await ctx.plugin(LlmRuntime)
+      ctx.llm.registerAdapter(['gateway'], adapterOf(keylessGateway(url), undefined, refresh))
+      return ctx
+    }
+
+    it('exchanges a rejected sign-in and retries once on the fresh grant', async () => {
+      const server = await mockServer([{ status: 401, body: invalidated }, { events: textEvents }])
+      const refresh = vi.fn(() => Promise.resolve('refreshed' as const))
+      const ctx = await mounting(server.url, refresh)
+
+      const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
+
+      expect(result.message.content).toEqual([{ type: 'text', text: 'hello' }])
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(refresh).toHaveBeenCalledWith('gateway')
+      expect(server.requests).toHaveLength(2)
+    })
+
+    it('asks for a new sign-in when the exchange fails', async () => {
+      const server = await mockServer([{ status: 401, body: invalidated }])
+      const refresh = vi.fn(() => Promise.resolve('failed' as const))
+      const ctx = await mounting(server.url, refresh)
+
+      const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
+
+      expect(result.finish).toMatchObject({
+        kind: 'error',
+        failure: { code: 'PI_AI_ERROR', message: expect.stringContaining('sign in again') as string },
+      })
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(server.requests).toHaveLength(1)
+    })
+
+    it('keeps the provider failure when the route has no sign-in to exchange', async () => {
+      const server = await mockServer([{ status: 401, body: invalidated }])
+      const refresh = vi.fn(() => Promise.resolve('unsupported' as const))
+      const ctx = await mounting(server.url, refresh)
+
+      const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
+
+      expect(result.finish).toMatchObject({
+        kind: 'error',
+        failure: { code: 'AUTH', message: expect.stringContaining('invalidated oauth token') as string },
+      })
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(server.requests).toHaveLength(1)
+    })
+
+    it('does not exchange a sign-in twice when the retry is rejected again', async () => {
+      const server = await mockServer([
+        { status: 401, body: invalidated },
+        { status: 401, body: invalidated },
+      ])
+      const refresh = vi.fn(() => Promise.resolve('refreshed' as const))
+      const ctx = await mounting(server.url, refresh)
+
+      const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
+
+      expect(result.finish.kind).toBe('error')
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(server.requests).toHaveLength(2)
+    })
+
+    it('leaves the provider failure alone without an exchange hook', async () => {
+      const server = await mockServer([{ status: 401, body: invalidated }])
+      const ctx = await mounting(server.url)
+
+      const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
+
+      expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'AUTH' } })
+      expect(server.requests).toHaveLength(1)
+    })
+
+    it('runs the plugin exchange hook for a route with no OAuth method', async () => {
+      const server = await mockServer([{ status: 401, body: invalidated }])
+      const ctx = new Context()
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(LlmPiAi, {
+        providers: {
+          gateway: {
+            api: 'openai-completions',
+            baseURL: server.url,
+            headers: { authorization: 'Bearer fixture' },
+            models: [{ id: 'gateway-model' }],
+          },
+        },
+      })
+
+      const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
+
+      expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'AUTH' } })
+      expect(server.requests).toHaveLength(1)
+    })
+
+    it('does not exchange a route that resolves an API key reference', async () => {
+      const server = await mockServer([{ status: 401, body: invalidated }])
+      const refresh = vi.fn(() => Promise.resolve('refreshed' as const))
+      const ctx = new Context()
+      await ctx.plugin(LlmRuntime)
+      ctx.llm.registerAdapter(['gateway'], adapterOf({
+        gateway: {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'openai-completions',
+          baseURL: server.url,
+          models: [{ id: 'gateway-model' }],
+        },
+      }, 'test-key', refresh))
+
+      const result = await assemble(ctx, { provider: 'gateway', model: 'gateway-model', messages: [] })
+
+      expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'AUTH' } })
+      expect(refresh).not.toHaveBeenCalled()
+      expect(server.requests).toHaveLength(1)
+    })
   })
 
   it('uses the resolved catalog context window for usage-based overflow detection', async () => {
@@ -896,7 +1035,7 @@ describe('provider profile lifecycle', () => {
             // which is what an unrecognized private URL resolves to. Most
             // OpenAI-compatible gateways reject that role.
             { id: 'acme-think', reasoningEfforts: { off: null, high: 'high' }, compat: { supportsDeveloperRole: false } },
-            { id: 'acme-guess', reasoningEfforts: { off: null, high: 'high' } },
+            { id: 'acme-declared', reasoningEfforts: { off: null, high: 'high' }, compat: { supportsDeveloperRole: true } },
           ],
         },
       },
@@ -913,10 +1052,11 @@ describe('provider profile lifecycle', () => {
       return request.messages.map(message => message.role)
     }
 
+    // The switch decides the role: the same route, same endpoint, and same
+    // reasoning declaration reach it as `system` or `developer` only because
+    // a model says which this gateway accepts.
     expect(await roles('acme-think')).toEqual(['system'])
-    // The switch is the only thing that changes it: the same route, same
-    // endpoint, same reasoning declaration still gets pi-ai's guess.
-    expect(await roles('acme-guess')).toEqual(['developer'])
+    expect(await roles('acme-declared')).toEqual(['developer'])
   })
 
   it('sends a declared off value as the effort parameter instead of omitting it', async () => {
@@ -1068,6 +1208,28 @@ describe('provider profile lifecycle', () => {
     if (second.finish.kind !== 'error') throw new Error('expected an error finish')
     expect(second.finish.failure.message).toMatch(/provider route "deepseek".*PI_CUSTOM_REF_KEY/s)
     expect(server.requests).toHaveLength(0)
+  })
+
+  it.each([
+    ['   ', 'is blank; set PI_CUSTOM_REF_KEY to the raw key (the web Models page writes it) or export it in the launching environment'],
+    ['sk-\u{1F600}supersecret', 'contains characters no HTTP header can carry; set PI_CUSTOM_REF_KEY to the raw key alone (the web Models page writes it)'],
+  ])('refuses the unusable key %j behind apiKeyEnv before any request, naming the reference and never the key', async (value, detail) => {
+    vi.stubEnv('PI_CUSTOM_REF_KEY', value)
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, { apiKey: undefined, apiKeyEnv: 'PI_CUSTOM_REF_KEY' })
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+    expect(result.finish).toEqual({
+      kind: 'error', failure: { message: `llm-pi-ai: the API key resolved from PI_CUSTOM_REF_KEY ${detail}`, code: 'INVALID_CREDENTIAL' },
+    })
+    expect(server.requests).toHaveLength(0)
+  })
+
+  it('trims whitespace around the key behind apiKeyEnv', async () => {
+    vi.stubEnv('PI_CUSTOM_REF_KEY', '  custom-ref-key\t\n')
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, { apiKey: undefined, apiKeyEnv: 'PI_CUSTOM_REF_KEY' })
+    await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+    expect(server.headers[0]?.authorization).toBe('Bearer custom-ref-key')
   })
 
   it('validates empty, underspecified, legacy-shaped, and explicitly blank profiles', () => {
@@ -1321,6 +1483,49 @@ it.each([
 it('resolves the exact pi-ai image budget for screenshot coordinates', () => {
   const adapter = adapterOf({ deepseek: { apiKeyEnv: 'PI_TEST_KEY', requestImagePixelBudget: 10_000, requestImageMaxBytes: 50_000 } })
   expect(adapter.imageRequestTarget('deepseek', 'deepseek-flash', { ...IMAGE_REF, width: 1000, height: 1000 }))
-    .toEqual({ width: 100, height: 100, maxBytes: 50_000 })
+    .toEqual({ width: 100, height: 100, maxImageBytes: 50_000, imageTargetBytes: 50_000 })
   expect(() => adapter.imageRequestTarget('missing', 'deepseek-flash', IMAGE_REF)).toThrow('does not own provider')
+})
+
+
+it.each([
+  [{}, { width: 627, height: 2000, maxImageBytes: 786_432, imageTargetBytes: 786_432 }],
+  [{
+    requestImageMaxDimension: 3000, requestImageMaxBytes: 500_000,
+  }, {
+    width: 940, height: 3000, maxImageBytes: 500_000, imageTargetBytes: 500_000,
+  }],
+])('uses the same catalog and override image target for coordinates and the wire request: %j', async (overrides, expected) => {
+  const server = await mockServer([{ events: anthropicTextEvents }])
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(RequestImageStore)
+  const store = ctx.attachments
+  const read = vi.spyOn(store, 'readImageRequest').mockImplementation(async (ref, target) => ({
+    variantId: brandString<ImageVariantId>(`sha256:${'c'.repeat(64)}`), attachment: ref,
+    data: Uint8Array.of(1), mediaType: ref.mediaType, bytes: 1,
+    width: target.width, height: target.height, depth: 'uchar', space: 'srgb', hasAlpha: false,
+  }))
+  let providers: Record<string, LlmPiAi.PiAiProviderProfile> = {
+    anthropic: { apiKeyEnv: 'PI_TEST_KEY', baseURL: server.url, ...overrides },
+  }
+  const adapter = new PiAiAdapter({
+    profiles: () => resolveProfiles(providers),
+    resolveApiKey: () => Promise.resolve('test-key'), resolveAttachments: () => store, auth: memoryAuth(),
+  })
+  const ref = { ...IMAGE_REF, width: 1146, height: 3657 }
+  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-6', ref)).toEqual(expected)
+  const prepared = await adapter.prepareCall('anthropic', 'claude-sonnet-4-6')
+  providers = { anthropic: { ...providers['anthropic'], requestImageMaxDimension: 777, requestImageMaxBytes: 333 } }
+  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-6', ref)).toMatchObject({
+    height: 777, maxImageBytes: 333, imageTargetBytes: 333,
+  })
+  const messages = Array.from({ length: 22 }, () => createUserMessage({ content: [{ type: 'image', attachment: ref }], source: { kind: 'user' } }))
+  const chunks: unknown[] = []
+  for await (const chunk of prepared.stream({ provider: 'anthropic', model: 'claude-sonnet-4-6', messages })) chunks.push(chunk)
+  expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(read.mock.calls[0]?.[1]).toEqual(expected)
+  expect(JSON.stringify(server.requests[0])).toContain(`${expected.width}x${expected.height}`)
+  expect(ref).toMatchObject({ width: 1146, height: 3657 })
 })

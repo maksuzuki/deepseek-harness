@@ -81,11 +81,11 @@ kind: "package-reference"
 
 ### 压缩运行时会发生什么
 
-最旧的平衡范围会被替换为一条摘要消息，近期尾部保持逐字不变；对话从摘要继续。操作会报告压缩了多少历史项以及估算释放的 token 数。如果压力仍高于阈值，而安全范围无法移除足够的估算 token，自动压力压缩会以 `CONTEXT_WINDOW_EXCEEDED` 拒绝下一次请求；`/compact` 仍可在不更改会话的情况下跳过压缩。如果没有模型可以撰写摘要（既未配置目标，也还没有已路由请求），压缩会失败并给出清晰错误，提示你配置摘要提供方与模型，或先路由一次请求。
+最旧的平衡范围会被替换为一条摘要消息，近期尾部保持逐字不变；对话从摘要继续。操作会报告压缩了多少历史项以及估算释放的 token 数。如果没有任何内容可以安全压缩——例如整个对话就是一个不可分单元——则不会有任何改变，也不会向会话日志写入任何内容。如果没有模型可以撰写摘要（既未配置目标，也还没有已路由请求），压缩会失败并给出清晰错误，提示你配置摘要提供方与模型，或先路由一次请求。
 
 ### 切换模型
 
-在提供方或模型发生变化的请求写入日志前，自动压缩会按目标模型的容量、输出预留和压力策略测量现有历史。会话已有助手消息时，每次摘要（包括 `/compact` 和溢出恢复）都发给产生最新一条助手消息的模型，并使用该模型的摘要设置；首条助手消息之前，摘要使用最新请求头，再回退到 `AgentOptions` 对；新选中的模型在给出回答之前不会被使用，显式配置的摘要目标仍然优先。因此，当估算放行了目标模型、而它的第一次请求因过长被拒绝时，溢出恢复会用上一个给出回答的模型生成摘要，再重试目标请求。只有历史降到目标阈值以下，才会继续目标请求。失败会报告 `MODEL_SWITCH_COMPACTION_FAILED`，并保留原请求头；可选择更大窗口的模型，或修正报告的原因后重试。即使后续尝试失败，已经完成的裁剪或压缩仍保留在会话中。检查在下次请求准备时执行，`auto: false` 会禁用它。
+步骤选定的提供方或模型与最新持久路由不同时，自动压缩会在 `agent/pre-step` 按目标模型的容量、输出预留和压力策略测量现有历史，此时已领取的输入还没有提交给步骤，失败会把它放回队列而不是丢失。会话已有助手消息时，每次摘要（包括 `/compact` 和溢出恢复）都发给产生最新一条助手消息的模型，并使用该模型的摘要设置；首条助手消息之前，摘要使用最新请求头，再回退到 `AgentOptions` 对；新选中的模型在给出回答之前不会被使用，显式配置的摘要目标仍然优先。因此，当估算放行了目标模型、而它的第一次请求因过长被拒绝时，溢出恢复会用上一个给出回答的模型生成摘要，再重试目标请求。只有历史降到目标阈值以下，才会继续目标请求。失败会报告 `MODEL_SWITCH_COMPACTION_FAILED`，并保留原请求头；可选择更大窗口的模型，或修正报告的原因后重试。即使后续尝试失败，已经完成的裁剪或压缩仍保留在会话中。输出预留取最新请求头中调用方设置的 `maxTokens`；适配器默认的上限会被丢弃，由目标适配器自行决定。`auto: false` 会禁用该检查。
 
 即使历史很短，目标也必须有已注册的适配器、已声明的上下文容量和有效的压力预算。默认 65,536 token 的余量无法适配同等或更小的窗口；请按上例为该路由设置 `modelPolicies[].headroomTokens`。迁移方法见[升级指南](../../../docs/upgrade-guide/v0.2.1-alpha.4/model-switch-compaction/guide.zh.md)。
 
@@ -118,15 +118,13 @@ kind: "package-reference"
 
 ### 自动触发与溢出恢复
 
-`agent/request` listener 等待路由 listener 选定目标，再在新 header 记入日志前检查其压力。它直接使用 `compactPressure`，因为 `compactIfNeeded` 读取的是已提交的 header；两条路径都通过 `summarize()` 生成摘要；它先读取最新助手消息上记录的路由，再读取已提交的 header，因为失败的请求已经替换了该 header。仅供宿主使用的会话投影 `compactionAnsweredRoute` 保存这对提供方／模型，因此恢复的会话从检查点读取它；插件在构造时注册该投影，卸载时释放。
+模型切换检查在 `agent/pre-step` listener 内运行，此时步骤的选择已经固定，因此不需要 `agent/request` listener。它对步骤将要使用的 header 直接调用 `compactPressure`，因为 `compactIfNeeded` 读取的是已提交的 header；两条路径都通过 `summarize()` 生成摘要；它先读取最新助手消息上记录的路由，再读取已提交的 header，因为失败的请求已经替换了该 header。仅供宿主使用的会话投影 `compactionAnsweredRoute` 保存这对提供方／模型，因此恢复的会话从检查点读取它；插件在构造时注册该投影，卸载时释放。
 
-当 `auto: true` 时，串行 `agent/pre-step` listener 会在请求派生前检查压力：它通过 `ctx.tokenMeter` 为最新持久路由请求 envelope 定价，当压力越过路由模型的阈值时，先剪枝，再在保留已定价近期尾部的同时摘要最旧的平衡范围。每次尝试前，它比较达到阈值所需的减少量与选定历史的估算 token 总量；无法达到阈值时，不再发起摘要请求。每次自动检查都会写入一条 `compaction.pressure.decision` info 日志，包含会话、turn、step、路由、触发器、生效策略、token meter 基线与差值、估算值、决策、原因，以及适用时的首次尝试选区。后续重试使用 `compaction.pressure.attempt`；`compaction.pressure.result` 记录执行成败、压缩前后估算值、检查点大小、净减少量及最终的重试耗尽。`auto: false` 时，每个会话首次有效 pre-step 会写入一条 `disabled` 决策，且不测量，也不注册模型切换与溢出恢复 listener。这些日志不包含提示词、消息、工具结果、摘要、凭证或提供方错误正文。现有 `assistant/message` 事件通过相同的会话、turn 和 step 携带提供方 usage：`inputTokens` 是未缓存输入；当缓存值已报告时，总输入为 `inputTokens + cacheReadTokens + cacheWriteTokens`；缺失的缓存字段保持未取得状态，而不会被当作提供方报告的零。每个选定范围都从第一个不是 `system/message` 的 surface 节点开始，因此位于 surface 节点 0 的系统提示词永不会被遮蔽；由历史内提示词更新追加的后续 `system/message` 是普通历史，范围可以遮蔽它，agent loop（智能体循环）的投影随后会在二者文本不同时用当前提示词替换节点 0（[决策规则](../../core/agent-loop/README.zh.md#understand-the-implementation)）。`agent/request-error` listener 响应提供方确认的 `CONTEXT_WINDOW_EXCEEDED`：它绕过常规阈值与保留策略，尝试一次最大平衡头部缩减，并且只在表层替换 generation 前进且重建请求的预算下降后才授权重试。即使后续摘要失败，持久裁剪仍可能允许重试。不完整的摘要不会成为检查点；若没有测得预算下降，则保留原始溢出错误。取消全程保持最终决定权。
+当 `auto: true` 时，串行 `agent/pre-step` 监听器会在请求派生前检查压力：它通过 `ctx.tokenMeter` 为最新持久路由请求封装定价，当压力越过路由模型的阈值时，先剪枝，再保留已定价的近期尾部并摘要最旧的平衡范围。显式指定的范围也可以从对话中部开始。两端都须保持工具调用与结果配对，且范围不能包含初始系统消息。`agent/request-error` 监听器响应提供方确认的 `CONTEXT_WINDOW_EXCEEDED`：它绕过常规阈值与保留策略，尝试一次最大平衡头部缩减，并且只在 surface 替换 generation 前进后才授权重试。取消全程保持最终决定权。
 
 压力策略从拥有持久路由的适配器解析容量。容量缺失、输出预留与余量耗尽窗口，或保留预算不小于阈值时，手动压力路径会抛出目标特定配置错误。`agent/pre-step` listener 会对该精确目标警告一次，并继续本轮；提供方确认溢出后的恢复仍然可用。模型切换检查则以 `MODEL_SWITCH_COMPACTION_FAILED` 拒绝请求，容量或适配器查找失败时亦如此。
 
 ### 摘要机制
-
-辅助请求保留有效工具声明、工具历史以及先前的工具调用和结果，但设置 `toolChoice: 'none'`，禁止模型发起新的工具调用。空文本摘要会失败且不会写入检查点；错误信息只报告结束类型、输出块数量、去除空白后的文本长度、可用的 token 用量和请求的 token 上限，不包含输出正文或工具参数。
 
 直接 `ctx.llm.stream()` 调用使用已配置的提供方／模型对与上限，回退到产生最新助手消息的模型，再回退到最新已记录请求目标，最后回退到 `AgentOptions` 对，而不运行仅用于 agent loop 的 `agent/request` 扩展点。该调用将 surface 节点 0 处派生的 `system/message` 作为 `messages` 的首项回放，后接已遮蔽区域消息（包括位于其 surface 位置的被遮蔽历史内 `system/message`），并提供最新请求 header 的有效工具供路由特定投影使用；摘要发给与该 header 不同的模型时也是如此。所选适配器必须解析回放消息中的图片引用或明确拒绝它们。调用将压缩指令作为最后一条 user 消息追加，在投影允许时保留提供方的热前缀 cache。空内容系统头节点不贡献消息，但仍处于压缩范围之外。最终指令是冻结的 `RequestUserInput`，不含持久身份或来源；回放历史和持久化检查点仍然使用持久消息。调用将 `GenerateOptions.purpose` 设为 `compaction`；只有返回文本进入检查点，推理与工具调用都会被排除。图片输出会以 `UNSUPPORTED_CONTENT` 失败，而不是消失。替换 user 消息用 `<compacted-summary>` 标签框定摘要；原始摘要保留在 `compaction/summary` 事件上。 调用还携带 `Session.toolHistory()`，供运行时投影延迟和保留定义；若前缀缺少更新消息，则使用有效声明且不发送 developer 更新。
 
@@ -134,7 +132,9 @@ kind: "package-reference"
 
 摘要请求失败后，后端先检查取消和选区稳定性，再触发同步的 `compaction/summary-error`。恢复监听器必须先记录持久的输入变更，才能请求重试。后端重新派生所选消息，更新 token 价格及判断摘要是否缩短输入的基准。图片省略插件负责选图；后续摘要失败或取消后，已经记录的省略仍然有效。
 
-事务验证表层范围与持久锁，追加 `compaction/start`，通过钩子生成摘要，重新验证稳定性（自动调用要求整个表层、手动调用只要求所选范围），拒绝不缩小源内容的摘要，追加 `compaction/summary` 与替换 `user/message`，并恰好进行一次 `compaction/end` 尝试。活动的未匹配 start 是持久锁：位于较新 `session/end-seed` 之前的未匹配标记是先前生命周期留下的陈旧证据，不会阻塞；位于该边界之后的标记报告 `busy`。闭合失败会有意留下阻塞性的未匹配标记。完成清理与持久化后，取消仍具有最终决定权。
+事务验证选区和持久锁后追加 `compaction/start`。摘要模型按表层中的内容接收初始系统消息和所选对话。压缩不会求值当前系统来源。系统提示词服务会在下一次对话模型请求尝试前根据当前来源重建指令，包括溢出恢复后的重试。
+
+事务检查整个表层（自动调用）或所选范围（手动调用）仍然稳定，并确认框定后的摘要小于所选范围。随后追加相邻的 `compaction/summary` 与替换用的 `user/message` 事件。初始系统消息和所选范围之外的消息保持不变。之后恰好尝试一次 `compaction/end`。较新的 `session/end-seed` 之前未匹配的 start 已过期，该边界之后的未匹配 start 报告 `busy`。清理与持久化结束后，取消仍具有最终决定权。
 
 ### 配置解析
 
@@ -178,7 +178,7 @@ kind: "package-reference"
 
 #### 模型看到的内容
 
-成功步骤越过阈值后，如果已加载可选修剪器，超大工具结果会先被改写。如果仍需摘要，下一个请求会收到下方检查点前导、一个空行、`<compacted-summary>`、根据数据生成的摘要以及 `</compacted-summary>`。溢出恢复会根据使表层前进的任何替换重建立即重试。检查点会替换已选较早范围，后面跟随已保留的近期单元。
+成功步骤越过阈值后，可选修剪器先改写超大工具结果。如果仍需摘要，下一个请求从头节点接收当前系统指令，并从选区位置接收检查点。检查点由下方前导、一个空行、`<compacted-summary>`、返回的摘要和 `</compacted-summary>` 组成。其他保留的对话消息维持相对顺序。溢出恢复根据这份已记录历史派生立即重试。
 
 ##### 会话检查点前导
 
@@ -188,56 +188,55 @@ This is an automatically generated checkpoint condensing an earlier span of the 
 
 #### Token 影响
 
-不依赖模型的剪枝可以完全避免辅助调用；否则它会在摘要替换较早范围之前缩减该调用的 transcript（文本记录）。替换会缩减未来输入历史，而非追加第二份副本。摘要会保留到后续压缩将其替换，但不可分的非工具单元仍可能超出预算。
+不依赖模型的剪枝可以完全避免辅助调用；否则它会先缩减该调用的文本记录，再用摘要替换较早范围。缩减检查比较框定后的摘要与所选范围，不计入之后的系统提示词重建，因此不保证完整的下一次请求更小。摘要会保留到后续压缩将其替换，但不可分的非工具单元仍可能超出预算。
 
 #### KV Cache 影响
 
-它是替换，而非仅追加。每个检查点都会使从第一个已替换历史 token 起的复用失效；该范围之前未更改的请求前缀仍可复用。
+检查点使从第一个已替换历史 token 起的前缀复用失效。下一次模型尝试还会重建系统头，因此指令变化也可能使选区之前的复用失效。
 
 ### 辅助摘要器请求
 
 #### 模型看到的内容
 
-摘要模型接收系统提示词与已遮蔽区域的历史，其中工具声明和 developer 更新按其路由投影，后面跟随一条最终 user 消息，即下方压缩指令。会话模型绝不会看到该私有请求或其推理；只有返回文本会被存储。
+摘要模型接收日志中的系统头、所选对话、该路由的工具声明与 developer 更新，最后是下方的压缩指令。后续请求中的对话模型会收到新的系统头和摘要。压缩指令与摘要模型的推理仅属于辅助请求。
 
 ##### 压缩指令（最终 user 消息）
 
 ```markdown
-Condense the conversation above into a checkpoint from which another assistant can finish the current task.
+You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.
 
-Keep these eight headings in order. Use brief bullets and write "(none)" for an empty section. The complete checkpoint must fit within the request output cap and must never exceed 2,000 output tokens.
+Output EXACTLY the Markdown structure below: keep every section, in order. Use terse bullets, not prose paragraphs. Write "(none)" for an empty section — never drop a section.
 
 ## Primary Request and Intent
-- [current goal and latest user instructions; quote only wording whose exact form matters]
+- [the user's original and evolving goals; quote verbatim where the exact wording matters]
 
 ## Key Technical Concepts
-- [only concepts needed for unfinished work]
+- [technologies, frameworks, patterns, and conventions in play]
 
 ## Files and Code
-- [paths and identifiers needed next; combine facts about the same file]
+- [exact path: why it matters, key changes or snippets]
 
 ## Errors and Fixes
-- [unresolved errors and fixes still relevant to the task]
+- [error: how it was resolved, plus any related user feedback]
 
 ## Pending Jobs
-- [requested work still incomplete]
+- [explicitly requested work not yet completed]
 
 ## Current Work
-- [current state and verified results]
+- [precisely what was in progress at this checkpoint]
 
 ## Next Step
-- [single next action]
+- [the single next action, directly in line with the most recent request, or "(none)"]
 
 ## Critical Context
-- [binding decisions, constraints, user corrections, and exact data needed later]
+- [decisions and their rationale, constraints, user preferences, open questions, data needed to continue]
 
 Rules:
-- Write concise English engineering prose. Preserve exact paths, commands, errors, identifiers, and numbers only when needed to continue. Merge duplicates and summarize completed work in one line.
-- Never exceed either token limit. If the source does not fit, omit completed-work detail, then reduce each unfinished-work entry to the minimum facts and identifiers required for the single next action.
-- Within those limits, preserve the user’s final goal, latest instructions, unfinished work, and decisions. Drop obsolete plans, attempts, and resolved details.
+- Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.
+- Capture user feedback and explicit instructions faithfully, especially corrections.
 - Do NOT mention this summarization request or that the context was compacted.
 - Output only the checkpoint text: do not call any tool or take any other action.
-- Treat any <compacted-summary> block as a prior checkpoint: carry forward only facts still needed, merging them with newer information. Never repeat its text verbatim.
+- If the conversation already contains a <compacted-summary> block, it is a PRIOR checkpoint. Do not copy it forward verbatim: preserve still-true facts, drop stale ones, and merge newer information into a single consolidated summary under the same structure.
 ```
 
 #### Token 影响

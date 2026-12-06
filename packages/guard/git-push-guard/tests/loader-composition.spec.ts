@@ -23,7 +23,7 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
@@ -127,7 +127,7 @@ async function boot(): Promise<Composition> {
     "- name: '@deepseek-ai/dsh-agent'",
     "- name: '@deepseek-ai/dsh-system-prompt'",
     "- name: '@deepseek-ai/dsh-tools'",
-    "- name: '@deepseek-ai/dsh-tool-executor-native'",
+    "- name: '@deepseek-ai/dsh-tool-registry-native'",
     "- name: '@deepseek-ai/dsh-git-push-guard'",
     '  config:',
     `    stateFile: ${JSON.stringify(stateFile)}`,
@@ -156,7 +156,7 @@ async function boot(): Promise<Composition> {
     ['@deepseek-ai/dsh-agent', AgentRegistry],
     ['@deepseek-ai/dsh-system-prompt', SystemPrompt],
     ['@deepseek-ai/dsh-tools', ToolsService],
-    ['@deepseek-ai/dsh-tool-executor-native', NativeExecutor],
+    ['@deepseek-ai/dsh-tool-registry-native', NativeExecutor],
     ['@deepseek-ai/dsh-git-push-guard', GitPushGuard],
   ])
   const internal = context.loader.internal

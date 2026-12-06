@@ -55,6 +55,7 @@ function editor(
       routingProviders={providers}
       probe={{ settingsNs: 'llm-pi-ai', provider }}
       disabled={false}
+      attempt={0}
       t={key => en[key]}
       onBusyChange={() => {}}
       operations={operations}
@@ -247,6 +248,7 @@ describe('peak routing destination', () => {
       onChange={vi.fn()}
       probe={{ settingsNs: 'llm-pi-ai', provider: 'ollama-cloud' }}
       disabled={false}
+      attempt={0}
       t={key => en[key]}
       onBusyChange={() => {}}
       operations={operations}

@@ -17,14 +17,22 @@ import { MemoryMediaPool } from '../../../storage/storage-domain/tests/helpers/m
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 const active: Awaited<ReturnType<typeof harness>>[] = []
+const beforeDispose: (() => Promise<void>)[] = []
 const once = 'DTSTART:20260916T010000Z\nRRULE:FREQ=DAILY;COUNT=1'
 const daily = 'DTSTART:20260916T010000Z\nRRULE:FREQ=DAILY'
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime('2026-09-16T00:00:00Z') })
 afterEach(async () => {
-  await Promise.all(active.splice(0).map(test => test.ctx.fiber.dispose()))
-  vi.restoreAllMocks()
-  vi.useRealTimers()
+  try {
+    await Promise.all(beforeDispose.splice(0).map(cleanup => cleanup()))
+  } finally {
+    try {
+      await Promise.all(active.splice(0).map(test => test.ctx.fiber.dispose()))
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  }
 })
 
 async function setup() {
@@ -277,6 +285,12 @@ it.each([false, true])('re-arms a reserved target without a creation provider on
 it.each(['new_once', 'new'] as const)('refuses a queued %s destination when its creation provider unloads', async (kind) => {
   const entered = Promise.withResolvers<undefined>()
   const release = Promise.withResolvers<undefined>()
+  const pending: Promise<unknown>[] = []
+  // A failed test must release the write before context shutdown can drain its queue.
+  beforeDispose.push(async () => {
+    release.resolve(undefined)
+    await Promise.all(pending)
+  })
   let gated = false
   const pool = new MemoryMediaPool()
   const test = await harness({ sessionController: false, pool, backend: gatedScheduleBackend(pool, {
@@ -293,10 +307,14 @@ it.each(['new_once', 'new'] as const)('refuses a queued %s destination when its 
   })
   const request = { title: 'Queued', prompt: 'Prompt', timing: { kind: 'rrule', rrule: daily } } as const
   const blocking = test.service.create({ ...request, target: { kind: 'session', sessionId: brandString<SessionId>('existing') } })
+  pending.push(Promise.allSettled([blocking]))
   await entered.promise
   test.stat.mockResolvedValue(undefined)
   const queued = test.service.create({ ...request, target: { kind } })
-  await provider.dispose()
+  pending.push(Promise.allSettled([queued]))
+  const closing = provider.dispose()
+  pending.push(Promise.allSettled([closing]))
+  await closing
   release.resolve(undefined)
   await blocking
   await expect(queued).rejects.toMatchObject({ code: 'invalid_rule', message: expect.stringContaining('choose an existing Session target') as string })
@@ -324,6 +342,98 @@ it('rejects invalid rules, empty creation values, empty updates, and pagination 
     await expect(service.remoteList(page)).rejects.toMatchObject({ code: 'schedule/input-invalid', details: { code: 'invalid_rule' } })
   }
   expect(await service.list({ limit: 500 })).toMatchObject({ shown: 1, limit: 500 })
+})
+
+it('rejects an empty creation model field before the task is stored', async () => {
+  const { service } = await setup()
+  for (const model of [
+    { provider: '', model: 'deepseek-pro' },
+    { provider: 'deepseek-official', model: '' },
+    { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: '' },
+  ]) {
+    await expect(service.remoteCreate({
+      title: 'Empty route', prompt: 'Empty route', timing: { kind: 'rrule', rrule: daily },
+      target: { kind: 'new', create: { model } },
+    })).rejects.toMatchObject({ code: 'schedule/input-invalid', details: { code: 'invalid_rule' } })
+  }
+  expect(await service.catalog()).toEqual([])
+})
+
+it('validates a creation model route against the LLM registry and stores it with the target', async () => {
+  const test = await setup()
+  const resolveCallConfig = vi.fn(async (config: unknown) => config)
+  test.ctx.provide('llm', { resolveCallConfig } as never)
+  const model = { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' }
+  const created = await test.service.remoteCreate({
+    title: 'Routed', prompt: 'Routed', timing: { kind: 'rrule', rrule: daily },
+    target: { kind: 'new', create: { model } },
+  })
+  expect(created.target).toEqual({ kind: 'new', create: { model } })
+  expect(resolveCallConfig).toHaveBeenCalledExactlyOnceWith({
+    provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high',
+  }, undefined)
+  expect(test.createSession).not.toHaveBeenCalled()
+})
+
+it('refuses a creation model route that this Host cannot resolve', async () => {
+  const test = await setup()
+  const request = {
+    title: 'Routed', prompt: 'Routed', timing: { kind: 'rrule', rrule: daily },
+    target: { kind: 'new_once', create: { model: { provider: 'deepseek-official', model: 'deepseek-pro' } } },
+  } as const
+  await expect(test.service.remoteCreate(request)).rejects.toMatchObject({
+    code: 'schedule/input-invalid', details: { code: 'model_unavailable' },
+    message: expect.stringContaining('cannot validate a model selection') as string,
+  })
+  test.ctx.provide('llm', { resolveCallConfig: async () => { throw new Error('unknown model "deepseek-pro"') } } as never)
+  await expect(test.service.remoteCreate(request)).rejects.toMatchObject({
+    code: 'schedule/input-invalid', details: { code: 'model_unavailable' },
+    message: expect.stringContaining('unknown model "deepseek-pro"') as string,
+  })
+  expect(await test.service.catalog()).toEqual([])
+  expect(test.createSession).not.toHaveBeenCalled()
+})
+
+it('reports a non-Error model rejection through its string form', async () => {
+  const test = await setup()
+  test.ctx.provide('llm', { resolveCallConfig: async () => { throw 'route retired' } } as never)
+  await expect(test.service.remoteCreate({
+    title: 'Routed', prompt: 'Routed', timing: { kind: 'rrule', rrule: daily },
+    target: { kind: 'new', create: { model: { provider: 'deepseek-official', model: 'deepseek-pro' } } },
+  })).rejects.toMatchObject({
+    code: 'schedule/input-invalid', details: { code: 'model_unavailable' },
+    message: expect.stringContaining('route retired') as string,
+  })
+  expect(await test.service.catalog()).toEqual([])
+})
+
+it('stops a creation model check when its signal aborts during the registry lookup', async () => {
+  const test = await setup()
+  const controller = new AbortController()
+  test.ctx.provide('llm', { resolveCallConfig: async () => {
+    controller.abort()
+    throw new Error('the Host stopped answering')
+  } } as never)
+  await expect(test.service.create({
+    title: 'Routed', prompt: 'Routed', timing: { kind: 'rrule', rrule: daily },
+    target: { kind: 'new', create: { model: { provider: 'deepseek-official', model: 'deepseek-pro' } } },
+  }, undefined, controller.signal)).rejects.toThrow('aborted')
+  expect(await test.service.catalog()).toEqual([])
+})
+
+it('validates a creation model route carried by a replacement target', async () => {
+  const test = await setup()
+  const created = await test.service.remoteCreate({ title: 'Plain', prompt: 'Plain', timing: { kind: 'rrule', rrule: daily }, target: { kind: 'new' } })
+  const resolveCallConfig = vi.fn(async (config: unknown) => config)
+  test.ctx.provide('llm', { resolveCallConfig } as never)
+  const model = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' }
+  const edited = await test.service.remoteEdit({
+    id: created.id, action: 'update', patch: { target: { kind: 'new', create: { model } } },
+  })
+  expect(edited).toMatchObject({ target: { kind: 'new', create: { model } } })
+  expect(resolveCallConfig).toHaveBeenCalledExactlyOnceWith({
+    provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off',
+  }, undefined)
 })
 
 it('preserves an unexpected list failure across the Remote transport', async () => {

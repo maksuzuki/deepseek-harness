@@ -14,7 +14,7 @@ import { GitBranchController } from './controller.ts'
 import { GitBranchChip, type GitBranchChipInjected } from './GitBranchChip.tsx'
 import { de, en, es, fr, ja, NS, pt, ru, zh, type GitBranchKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Composer stats-row git-branch copy. */
     'gitBranch': GitBranchKey

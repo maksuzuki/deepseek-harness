@@ -24,8 +24,7 @@
   cursor: pointer;
 }
 
-/* Action glyphs follow the same px delta as the text they serve; the
-   assistant completion row gives them two extra pixels. */
+/* Action glyphs follow the content font-size delta. */
 .action svg {
   width: calc(15px + var(--dsh-content-font-delta, 0px));
   height: calc(15px + var(--dsh-content-font-delta, 0px));
@@ -58,8 +57,8 @@
 }
 
 /* Earlier user-authored flow rows and opted-in turn tails reveal the complete
-   icon row on hover or focus-within. Opacity keeps layout stable, and devices
-   without hover keep every row visible. */
+   actions row on hover or focus-within. Opacity keeps layout stable, and
+   devices without hover keep every row visible. */
 @media (hover: hover) {
   [data-actions-reveal='hover'] .actions,
   :is([data-chat-flow-kind='user'], [data-chat-flow-kind='steering']):has(
@@ -77,6 +76,13 @@
   :is([data-chat-flow-kind='user'], [data-chat-flow-kind='steering']):has(
     ~ :is([data-chat-flow-kind='user'], [data-chat-flow-kind='steering'])
   ):focus-within .actions {
+    opacity: 1;
+  }
+
+  /* A slot entry marks an action in progress with data-action-ongoing, such as
+     a reply being read aloud. Its row stays revealed so the action can be
+     stopped without hovering the row first. */
+  [data-actions-reveal='hover'] .actions:has([data-action-ongoing]) {
     opacity: 1;
   }
 }

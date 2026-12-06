@@ -146,12 +146,11 @@ export interface BundledProvider {
  * item come back" is not a substitute, because a model that thinks always
  * simply stops reporting the item when asked for `off` while still thinking.
  *
- * `maxTokens` is the vendor's published maximum output, not what Ollama's
- * Responses endpoint accepts: the endpoint takes `max_tokens` up to the model's
- * *context*, so its boundary is an upper bound that can exceed the real limit
- * by close to an order of magnitude. A model whose vendor document has not been
- * checked yet carries that upper bound, which is safe — the endpoint accepts it
- * — but states a capability the model does not have.
+ * `maxTokens` is the model's own output maximum. A vendor-published cap wins
+ * where one exists; otherwise the entry carries the ceiling Ollama's Responses
+ * endpoint names when a request asks for more, or the largest `max_tokens` the
+ * endpoint accepts when it names none, which is safe but can overstate the
+ * model's real limit.
  *
  * `clef:27b` serves the decision endpoint, which answers typed questions rather
  * than chat completions, so no entry describes it.
@@ -184,25 +183,26 @@ const OLLAMA_CLOUD: BundledProvider = {
     { id: 'beam', name: 'Beam', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text'], reasoning: true, supportsOff: false },
     { id: 'deepseek-v4.1-flash:1017', name: 'DeepSeek-V4.1-Flash', contextWindow: 1_048_576, maxTokens: 393_216, input: ['text', 'image'], reasoning: true, supportsOff: true, peakWindow: OLLAMA_PEAK, badge: DEEPSEEK_1017_BADGE },
     { id: 'deepseek-v4-pro:0813', name: 'DeepSeek V4 Pro', contextWindow: 1_048_576, maxTokens: 65_536, input: ['text'], reasoning: true, supportsOff: true, peakWindow: OLLAMA_PEAK },
+    { id: 'ergo', name: 'Ergo', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text'], reasoning: true, supportsOff: false },
     { id: 'gemma4:31b', name: 'Gemma 4 31B', contextWindow: 262_144, maxTokens: 262_144, input: ['text', 'image'], reasoning: true, supportsOff: true },
     { id: 'glm-5.2', name: 'GLM 5.2', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text'], reasoning: true, supportsOff: true },
     { id: 'glm-5.3', name: 'GLM 5.3', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text'], reasoning: true, supportsOff: false },
     { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text', 'image'], reasoning: true, supportsOff: false },
+    { id: 'glm-5.4', name: 'GLM 5.4', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text', 'image'], reasoning: true, supportsOff: false },
     { id: 'gpt-oss:120b', name: 'GPT-OSS 120B', contextWindow: 131_072, maxTokens: 131_072, input: ['text'], reasoning: true, supportsOff: false },
     { id: 'gpt-oss:20b', name: 'GPT-OSS 20B', contextWindow: 131_072, maxTokens: 131_072, input: ['text'], reasoning: true, supportsOff: false },
+    { id: 'hy4', name: 'Hy4', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text', 'image'], reasoning: true, supportsOff: true },
+    { id: 'inkling-2-small', name: 'Inkling 2 Small', contextWindow: 1_048_576, maxTokens: 1_048_576, input: ['text', 'image'], reasoning: true, supportsOff: true },
     { id: 'kimi-k2.6', name: 'Kimi K2.6', contextWindow: 262_144, maxTokens: 262_144, input: ['text', 'image'], reasoning: true, supportsOff: true },
     { id: 'kimi-k2.7-code', name: 'Kimi K2.7 Code', contextWindow: 262_144, maxTokens: 262_144, input: ['text', 'image'], reasoning: true, supportsOff: true },
     { id: 'kimi-k3', name: 'Kimi K3', contextWindow: 1_048_576, maxTokens: 1_048_576, input: ['text', 'image'], reasoning: true, supportsOff: true },
     { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', contextWindow: 1_048_576, maxTokens: 1_048_576, input: ['text', 'image'], reasoning: true, supportsOff: true },
     { id: 'mimo-v2.6-flash', name: 'MiMo V2.6 Flash', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text', 'image'], reasoning: true, supportsOff: true },
     { id: 'mimo-v2.6-pro', name: 'MiMo V2.6 Pro', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text', 'image'], reasoning: true, supportsOff: true },
-    { id: 'minimax-m2.7', name: 'MiniMax M2.7', contextWindow: 196_608, maxTokens: 131_072, input: ['text'], reasoning: true, supportsOff: false },
     { id: 'minimax-m3', name: 'MiniMax M3', contextWindow: 512_000, maxTokens: 131_072, input: ['text', 'image'], reasoning: true, supportsOff: false },
     { id: 'minimax-m3.1-flash', name: 'MiniMax M3.1 Flash', contextWindow: 1_000_000, maxTokens: 524_288, input: ['text', 'image'], reasoning: true, supportsOff: false },
-    { id: 'mistral-large-3:675b', name: 'Mistral Large 3', contextWindow: 262_144, maxTokens: 262_144, input: ['text', 'image'], reasoning: false, supportsOff: false },
     { id: 'mistral-large-4', name: 'Mistral Large 4', contextWindow: 1_048_576, maxTokens: 262_144, input: ['text', 'image'], reasoning: true, supportsOff: false },
     { id: 'muse-spark-open', name: 'Muse Spark Open', contextWindow: 1_048_576, maxTokens: 131_072, input: ['text', 'image'], reasoning: true, supportsOff: true },
-    { id: 'nemotron-3-nano:30b', name: 'Nemotron 3 Nano 30B', contextWindow: 262_144, maxTokens: 131_072, input: ['text'], reasoning: true, supportsOff: true },
     { id: 'nemotron-3-super', name: 'Nemotron 3 Super', contextWindow: 262_144, maxTokens: 65_536, input: ['text'], reasoning: true, supportsOff: true },
     { id: 'nemotron-3-ultra', name: 'Nemotron 3 Ultra', contextWindow: 262_144, maxTokens: 65_536, input: ['text'], reasoning: true, supportsOff: true },
   ],

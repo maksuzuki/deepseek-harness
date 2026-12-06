@@ -63,12 +63,14 @@ import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { bundledBadge } from './bundled-catalog.ts'
+import type { OAuthRefreshOutcome } from './auth.ts'
 import { catalogModels, catalogProvider } from './catalog.ts'
 import { catalogAlternateProfile } from './config.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { contextRevisionOf } from './context.ts'
 import { assertUsefulContextCapacity } from './context-budget.ts'
+import { resolveImageRequestBudget } from './image-policy.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { selectPeakWindow } from './peak.ts'
 import { buildProvider } from './provider.ts'
@@ -85,6 +87,24 @@ const ANTHROPIC_TOOL_UPDATE_PLACEHOLDER: ToolSchema = {
   name: 'DeferredToolPlaceholder',
   description: 'Reserved placeholder that keeps deferred tool loading active; never call this tool.',
   parameters: { type: 'object', properties: {} },
+}
+
+/**
+ * Provider text for a stored sign-in the issuer revoked before the expiry
+ * pi-ai recorded. pi-ai refreshes only near that expiry, so such a request
+ * needs a forced exchange before it can succeed.
+ */
+const INVALIDATED_OAUTH_TOKEN = /invalidated oauth token/i
+
+/**
+ * Failure text for a rejected sign-in whose forced refresh also failed: the
+ * human has to authorize the route again, and no retry can help.
+ * @param provider - route whose stored sign-in was rejected.
+ * @returns the actionable message carried by the terminal failure.
+ */
+function signInAgainMessage(provider: string): string {
+  return `llm-pi-ai: the provider rejected the stored sign-in for route "${provider}" and it could not be refreshed;`
+    + ' sign in again from the Models page and retry'
 }
 
 /** One resolution's frozen view: the profiles and the collection built from them. */
@@ -139,6 +159,14 @@ export interface PiAiAdapterOptions {
    * every request no matter how often the human signed in.
    */
   auth: PiAiAuthInjection
+  /**
+   * Exchange the refresh token of a sign-in the provider rejected, so the
+   * adapter can retry the request on the fresh grant. Called at most once per
+   * stream, only when the route resolved no `apiKeyEnv` credential.
+   * @param provider - route the call named.
+   * @returns whether a fresh grant is stored, the exchange failed, or this route has no OAuth sign-in.
+   */
+  refreshOAuth?: (provider: string) => Promise<OAuthRefreshOutcome>
   /**
    * Synchronously prepare this call's headers before SDK dispatch. The input
    * contains a fresh copy of profile headers; attribution is enforced afterward.
@@ -342,9 +370,9 @@ export class PiAiAdapter extends LlmAdapter {
 
   override imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef) {
     const snapshot = this.current()
-    this.modelOf(snapshot, provider, model)
+    const selected = this.modelOf(snapshot, provider, model)
     const profile = this.profileOf(snapshot, provider)
-    return requestImageTarget(image, { maxPixels: profile.requestImagePixelBudget, maxBytes: profile.requestImageMaxBytes })
+    return requestImageTarget(image, resolveImageRequestBudget(selected, profile))
   }
 
   /**
@@ -673,10 +701,7 @@ export class PiAiAdapter extends LlmAdapter {
           maxRequestImageBytes: profile.maxRequestImageBytes,
           maxRequestImages: profile.maxRequestImages,
           imageOffloadCountQuantum: profile.imageOffloadCountQuantum,
-          requestImagePolicy: {
-            maxPixels: profile.requestImagePixelBudget,
-            maxBytes: profile.requestImageMaxBytes,
-          },
+          requestImagePolicy: resolveImageRequestBudget(model, profile),
         }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests, usageDigests)
       const manualThinking = model.reasoning && reasoning !== undefined && reasoning !== 'off'
         && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
@@ -684,7 +709,7 @@ export class PiAiAdapter extends LlmAdapter {
         this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
       }, usageDigests, { provider: model.provider, model: model.id })
       assertUsefulContextCapacity(model, context, options.maxTokens ?? model.maxTokens)
-      const events = snapshot.models.streamSimple(model, context, {
+      const streamOptions: SimpleStreamOptions = {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.toolChoice === undefined ? {} : { toolChoice: options.toolChoice },
         ...thinking === undefined ? {} : { samplingParams: { thinking } },
@@ -693,27 +718,76 @@ export class PiAiAdapter extends LlmAdapter {
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
-      })
-      const iterator = toStreamChunks(
-        events, model.contextWindow, options.signal, model.id, digest, contextRevisionOf(request.messages), usageDigest,
-      )[Symbol.asyncIterator]()
-      let exhausted = false
-      try {
-        while (true) {
-          const result = await watchdog.next(iterator)
-          if (result.done) {
-            exhausted = true
-            return
+      }
+      // Chunks before the first content stay buffered so a sign-in the provider
+      // rejected can be exchanged and the request retried without replaying
+      // output the caller already saw.
+      let buffered: StreamChunk[] = []
+      let streaming = false
+      let retried = false
+      for (;;) {
+        const events = snapshot.models.streamSimple(model, context, streamOptions)
+        const iterator = toStreamChunks(
+          events, model.contextWindow, options.signal, model.id, digest, contextRevisionOf(request.messages), usageDigest,
+        )[Symbol.asyncIterator]()
+        let exhausted = false
+        let retry = false
+        try {
+          while (true) {
+            const result = await watchdog.next(iterator)
+            if (result.done) {
+              exhausted = true
+              return
+            }
+            const chunk = result.value
+            if (streaming) {
+              yield chunk
+              continue
+            }
+            if (chunk.type === 'finish') {
+              let final: StreamChunk = chunk
+              const failure = chunk.reason.kind === 'error' ? chunk.reason.failure : undefined
+              if (!retried && failure !== undefined && effective.apiKeyEnv === undefined
+                && INVALIDATED_OAUTH_TOKEN.test(failure.message)) {
+                retried = true
+                const outcome: OAuthRefreshOutcome = this.config.refreshOAuth === undefined
+                  ? 'unsupported'
+                  : await this.config.refreshOAuth(effective.provider)
+                if (outcome === 'refreshed') {
+                  buffered = []
+                  retry = true
+                  break
+                }
+                if (outcome === 'failed') {
+                  final = {
+                    type: 'finish',
+                    reason: {
+                      kind: 'error',
+                      failure: { ...failure, code: 'PI_AI_ERROR', message: signInAgainMessage(effective.provider) },
+                    },
+                  }
+                }
+              }
+              for (const held of buffered) yield held
+              buffered = []
+              yield final
+              continue
+            }
+            buffered.push(chunk)
+            if (chunk.type !== 'usage') {
+              streaming = true
+              for (const held of buffered) yield held
+              buffered = []
+            }
           }
-          yield result.value
-        }
-      } finally {
-        if (!exhausted) {
-          consumer.abort('pi-ai stream consumer stopped')
-          // A demand the deadline abandoned can stay pending forever, and this
-          // generator queues its return behind it; the abort above owns SDK termination.
-          /* v8 ignore next -- the detached drain only rejects while unwinding an abandoned stream. */
-          void iterator.return(undefined).catch(() => {})
+        } finally {
+          if (!exhausted && !retry) {
+            consumer.abort('pi-ai stream consumer stopped')
+            // A demand the deadline abandoned can stay pending forever, and this
+            // generator queues its return behind it; the abort above owns SDK termination.
+            /* v8 ignore next -- the detached drain only rejects while unwinding an abandoned stream. */
+            void iterator.return(undefined).catch(() => {})
+          }
         }
       }
     } catch (error: unknown) {

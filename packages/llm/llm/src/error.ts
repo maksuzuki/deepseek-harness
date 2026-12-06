@@ -21,6 +21,7 @@ export const LLM_FAILURE_CODES = {
   ACCOUNT_TOKEN_INVALID: {},
   AUTH: {},
   CLIENT_UPGRADE_REQUIRED: {},
+  CONTENT_REFUSED: {},
   CONTEXT_WINDOW_EXCEEDED: {},
   DISCOVERY_FAILED: {},
   DISCOVERY_UNSUPPORTED: {},
@@ -45,7 +46,9 @@ export const LLM_FAILURE_CODES = {
   INVALID_REPLAY_STATE: {},
   INVALID_REQUEST: {},
   INVALID_RESPONSE: {},
-  MALFORMED_TOOL_ARGUMENTS: { retryChoice: true },
+  // Completed tool-call arguments are invalid JSON or not an object. The attempt fails before
+  // any tool runs; a new request samples fresh output. Protocol violations stay MALFORMED_RESPONSE.
+  INVALID_TOOL_ARGUMENTS: { retryChoice: true },
   MALFORMED_RESPONSE: { retryChoice: true },
   MISSING_CREDENTIAL: {},
   MODEL_SWITCH_COMPACTION_FAILED: {},
@@ -106,7 +109,7 @@ export const EMPTY_RESPONSE_CODE = 'EMPTY_RESPONSE' satisfies BuiltinLlmFailureC
  * not a valid JSON object. Agent-loop recovery observes this failure before
  * any call from the response can be dispatched.
  */
-export const MALFORMED_TOOL_ARGUMENTS_CODE = 'MALFORMED_TOOL_ARGUMENTS' satisfies BuiltinLlmFailureCode
+export const MALFORMED_TOOL_ARGUMENTS_CODE = 'INVALID_TOOL_ARGUMENTS' satisfies BuiltinLlmFailureCode
 
 /**
  * Canonical provider-neutral code for a credential that was supplied but

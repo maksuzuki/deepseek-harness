@@ -327,7 +327,7 @@ describe('peak request routing', () => {
     }
     const inside = adapter(providers, () => peak)
     expect((await inside.prepareCall('ollama-cloud', 'deepseek-v4.1-flash:1017')).model.name)
-      .toBe('DeepSeek V4.1 Flash')
+      .toBe('DeepSeek V4.1 Flash 1017')
 
     const outside = adapter(providers, () => offPeak)
     expect((await outside.prepareCall('ollama-cloud', 'deepseek-v4.1-flash:1017')).model.name)

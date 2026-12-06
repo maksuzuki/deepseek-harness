@@ -32,7 +32,7 @@ Only create or modify scheduled tasks at the user's explicit request; prior expl
 
 Use the workflow tool ONLY when the user explicitly asks for a workflow or for large multi-agent orchestration: you write a JavaScript script (the tool description documents the exact format) that fans work out across many subagents with phases and structured results. For one or two delegations, prefer plain subagent calls.
 
-Start independent delegations with `subagent` or `subagent_fork` together in one assistant message and continue useful work while they run. When only waiting for their results remains, end your turn instead of sleeping or polling; the next result starts a new turn. Collect the subagent results required to complete the task before giving the user a final answer.
+Start independent delegations with `subagent` or `subagent_fork` together in one assistant message and continue useful work while they run. The concurrency limit of all the subagents is 8. When only waiting for their results remains, end your turn instead of sleeping or polling; the next result starts a new turn. Collect the subagent results required to complete the task before giving the user a final answer.
 
 Bash, formatters, code generators, and scripts can overwrite concurrent edits without conflict detection; coordinate their changes explicitly. The agent integrating the work must review the final diff and run relevant tests.
 
@@ -48,6 +48,7 @@ Inside the program:
 - A FAILED tool call rejects with `ToolCallError`, whose `toolName` identifies the failed tool and whose `message` is human-readable — `try/catch` it to handle and continue.
 - Independent read-only calls MAY overlap under `Promise.all` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with `await`.
 - Show selected values and images with `inspect(...values)`; every other intermediate result stays out of the conversation, so extract just what you need.
+- Inspecting a tool result directly shows the text that tool call returns; for example, `inspect(await tools.read({ file_path: 'README.md' }))` prints its line-numbered content.
 
 Program-only SDK bindings:
 
@@ -105,6 +106,19 @@ interface ToolArgsMap {
     sandbox_permissions?: "workspace-write" | "danger-full-access";
     /** Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access. Use the language of the user’s current request. */
     justification?: string;
+  } & Record<string, JsonValue>;
+  /** Inspect runtime APIs before writing or configuring plugins. Omit query to discover providers, methods, and input schemas; then query an exact entry from that directory. Read-only: cannot invoke business Service methods or modify the runtime. Client queries require a connected page. */
+  cordis_inspect: {
+    query?: {
+      /** Provider platform. */
+      platform: "host" | "client";
+      /** Provider ID from the directory. */
+      provider: string;
+      /** Method name from the directory. */
+      method: string;
+      /** Arguments matching the method's input schema. */
+      input?: JsonValue;
+    };
   } & Record<string, JsonValue>;
   /** Create a persisted goal that keeps this session working across automatic continuation rounds. Use it when the direct human request is a long-running objective, even if the user did not say "goal"; not for single-turn work. */
   create_goal: {
@@ -164,9 +178,9 @@ interface ToolArgsMap {
     /** Max wait in milliseconds with wait: true. Defaults to and is capped by configuration. */
     timeout_ms?: number;
   } & Record<string, JsonValue>;
-  /** List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Rows carry names, descriptions, and status. A descendant's name is its path from the root, such as reviewer/checker. You can message any other agent in the subagent tree. running means it is working; inactive means no turn is executing; it does not indicate task completion, success, or failure. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member you can message. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. Use send_message to continue the conversation. */
+  /** List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. Rows carry names, descriptions, and status. A descendant's name is its path from the root, such as reviewer/checker. You can message any other agent in the subagent tree. running means it is working; inactive means no turn is executing; it does not indicate task completion, success, or failure. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member you can message. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. Use send_message to continue the conversation. */
   list_agents: Record<string, JsonValue>;
-  /** List plugins or bundles in the current profile, enable or disable them, install a bundle, or remove an installed bundle. Every action requires danger-full-access permission or approval for this call. Approval does not change the session permission mode. Changes affect every session in this profile. List first to obtain exact identifiers. Package installation can execute allowed build scripts. Live profiles apply changes immediately, including upgrades of installed packages; a change result that is not applied carries nextStep, which says what to do or tell the user. Unmet DSH version requirements (engines.dsh, else DSH peer dependencies) block installation and activation. Version exemptions risk crashes and data loss: warn the user and obtain explicit permission for the exact plugin and runtime versions before granting one. */
+  /** List plugins or bundles in the current profile, enable or disable them, install a bundle, or remove an installed bundle. Every action requires danger-full-access permission or approval for this call. Approval does not change the session permission mode. Changes affect every session in this profile. List first to obtain exact identifiers. Package installation can execute allowed build scripts. The application field of a change result is authoritative: applied means the change is in effect and needs no restart; any other value carries nextStep, which says what to do or tell the user. Unmet DSH version requirements (engines.dsh, else DSH peer dependencies) block installation and activation. Version exemptions risk crashes and data loss: warn the user and obtain explicit permission for the exact plugin and runtime versions before granting one. */
   plugin_manager: {
     /** Management operation. */
     action: "list_plugins" | "list_bundles" | "set_plugin" | "set_bundle" | "install_bundle" | "remove_bundle" | "list_version_exemptions" | "set_version_exemption";
@@ -211,7 +225,7 @@ interface ToolArgsMap {
     /** Path to the image file, resolved by the filesystem backend. */
     file_path: string;
   } & Record<string, JsonValue>;
-  /** Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC and scheduledAtLocal in the zone of rrule. After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash. */
+  /** Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session as a scheduled message from the user. Provider, model, and reasoning_effort select the model of the sessions that a new_once or new target creates. The result includes the task id and the next occurrence as scheduledAt in UTC and scheduledAtLocal in the zone of rrule. After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash. */
   schedule_create: {
     /** Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes. */
     title: string;
@@ -219,10 +233,16 @@ interface ToolArgsMap {
     prompt: string;
     /** Supported RFC 5545 subset: one DTSTART line, a newline, and one RRULE line. DTSTART ends in Z for UTC or carries TZID with an IANA time zone; a fixed offset such as UTC+5 is Etc/GMT-5, with the sign reversed. DTSTART must name an existing local time. A TZID rule keeps local clock time across daylight-saving changes; generated nonexistent local times are skipped, and repeated ones occur once, at the earlier instant. DTSTART may be in the past; delivery starts with the first occurrence after creation. A one-time delivery is RRULE:FREQ=DAILY;COUNT=1. No SECONDLY; BYSECOND takes one value. COUNT is at most 1000; use UNTIL for longer rules. MINUTELY and HOURLY accept no BY parts, so select clock times with DAILY or WEEKLY plus BYHOUR and BYMINUTE. BYMONTHDAY and ordinal BYDAY require MONTHLY or YEARLY; BYYEARDAY and BYWEEKNO require YEARLY. Ordinal BYDAY cannot combine with BYWEEKNO. Each FREQ period allows at most 10080 candidates before BYSETPOS, which accepts at most 31 values. UNTIL is a UTC instant ending in Z. Example: "DTSTART;TZID=Asia/Singapore:20260901T080000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1" */
     rrule: string;
-    /** this_session delivers to this session; new_once delivers to the same new session every time, opened at the first delivery; new opens a different new session for every delivery. New sessions use this session's working directory and preset. With this_session or new_once, a delivery waits until the previous one finishes, and only the latest occurrence that passed meanwhile is delivered. Use this_session for reminders and for follow-ups to this conversation; use new_once or new for independent work, such as a recurring report, and whenever the user asks for a new conversation. */
+    /** this_session delivers to this session; new_once delivers to the same new session every time, opened at the first delivery; new opens a different new session for every delivery. New sessions use this session's working directory and preset, and any model selected by provider, model, and reasoning_effort. With this_session or new_once, a delivery waits until the previous one finishes, and only the latest occurrence that passed meanwhile is delivered. Use this_session for reminders and for follow-ups to this conversation; use new_once or new for independent work, such as a recurring report, and whenever the user asks for a new conversation. */
     target: "this_session" | "new_once" | "new";
+    /** Provider id of the model used for each session that a new_once or new target creates; requires model. Omit both to use the default model. An existing session target keeps its own model. */
+    provider?: string;
+    /** Model id within that provider; requires provider. */
+    model?: string;
+    /** Reasoning effort id for the selected model; requires provider and model. Omit to use the model's default. */
+    reasoning_effort?: string;
   } & Record<string, JsonValue>;
-  /** Update, pause, resume, or delete one scheduled task by id. Deleting does not retract queued messages. */
+  /** Update, pause, resume, or delete one scheduled task by id. Supplying provider, model, and reasoning_effort without target changes the model of the sessions this task creates. Deleting does not retract queued messages. */
   schedule_edit: {
     /** Task id. */
     id: string;
@@ -234,8 +254,14 @@ interface ToolArgsMap {
     prompt?: string;
     /** New recurrence in the schedule_create rrule format. */
     rrule?: string;
-    /** Omit to retain the destination and its creation settings. Providing target replaces them; new_once reserves a different Session. New targets capture this Session's working directory and preset. Choices are the same as schedule_create. */
+    /** Omit to retain the destination and its creation settings. Providing target replaces them; new_once reserves a different Session. New targets capture this Session's working directory and preset, and any model selected by provider, model, and reasoning_effort. Choices are the same as schedule_create. */
     target?: "this_session" | "new_once" | "new";
+    /** Provider id of the model used for each session that a new_once or new target creates; requires model. Omit both to use the default model. An existing session target keeps its own model. */
+    provider?: string;
+    /** Model id within that provider; requires provider. */
+    model?: string;
+    /** Reasoning effort id for the selected model; requires provider and model. Omit to use the model's default. */
+    reasoning_effort?: string;
     /** false pauses the task; true resumes only if its timing has a future occurrence. Otherwise provide a new rrule. */
     active?: boolean;
     /** updatedAt from the latest result that returned this task; if the task changed after that result, the result is schedule_conflict and nothing changes. */
@@ -269,8 +295,6 @@ interface ToolArgsMap {
   } & Record<string, JsonValue>;
   /** Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use `send_message` to steer it while running or continue its conversation after it finishes. */
   subagent: {
-    /** Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent. */
-    cwd?: string;
     /** A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request. */
     description: string;
     /** Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on. */
@@ -280,8 +304,6 @@ interface ToolArgsMap {
   } & Record<string, JsonValue>;
   /** Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up analysis, a review, a continuation — without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use `send_message` to steer it while running or continue its conversation after it finishes. */
   subagent_fork: {
-    /** Initial child working directory. Relative paths use your current directory; omitted inherits it. Later directory changes in either agent are independent. */
-    cwd?: string;
     /** A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request. */
     description: string;
     /** Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on. */
@@ -357,11 +379,6 @@ interface ToolArgsMap {
     args?: Record<string, JsonValue>;
     /** Run as a background job: return a job id immediately instead of waiting; the return value arrives with the completion notice. */
     run_in_background?: boolean;
-  } & Record<string, JsonValue>;
-  /** Read the current working directory, or change it with cd. Relative paths use the current directory. Existing shells and running processes keep their own directories. */
-  working_directory: {
-    /** Existing directory to enter. Omit to read the current directory. */
-    cd?: string;
   } & Record<string, JsonValue>;
   /** Create or fully replace a UTF-8 text file. */
   write: {
@@ -441,6 +458,7 @@ interface ToolOutputMap {
       runnerFailed?: boolean;
     };
   };
+  cordis_inspect: JsonValue;
   create_goal: {
     goal: null;
   } | {
@@ -525,11 +543,15 @@ interface ToolOutputMap {
       finishedAt?: number;
     };
   };
-  list_agents: ({
-    name: string;
-    status: "running" | "inactive" | "corrupt" | "unsupported" | "unavailable";
-    description?: string;
-  })[];
+  list_agents: {
+    running: number;
+    limit: number;
+    agents: ({
+      name: string;
+      status: "running" | "inactive" | "corrupt" | "unsupported" | "unavailable";
+      description?: string;
+    })[];
+  };
   plugin_manager: string;
   present: {
     turn: number;
@@ -564,12 +586,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -596,12 +628,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -629,12 +671,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -661,12 +713,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -693,12 +755,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -724,12 +796,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -757,12 +839,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -777,7 +869,7 @@ interface ToolOutputMap {
     timeZone: string;
     weekdays: number[];
   } | {
-    code: "invalid_prompt" | "invalid_rule" | "invalid_time_zone" | "not_future" | "frequency_too_high" | "subagent_session" | "internal_error";
+    code: "invalid_selector" | "invalid_prompt" | "invalid_rule" | "invalid_time_zone" | "not_future" | "frequency_too_high" | "model_unavailable" | "subagent_session" | "internal_error";
     message: string;
   };
   schedule_edit: {
@@ -795,12 +887,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -827,12 +929,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -860,12 +972,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -892,12 +1014,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -924,12 +1056,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -955,12 +1097,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -988,12 +1140,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -1017,7 +1179,7 @@ interface ToolOutputMap {
     id: string;
     code: "schedule_conflict";
   } | {
-    code: "invalid_selector" | "invalid_prompt" | "invalid_rule" | "invalid_time_zone" | "not_future" | "frequency_too_high" | "subagent_session" | "internal_error";
+    code: "invalid_selector" | "invalid_prompt" | "invalid_rule" | "invalid_time_zone" | "not_future" | "frequency_too_high" | "model_unavailable" | "subagent_session" | "internal_error";
     message: string;
   };
   schedule_list: {
@@ -1036,12 +1198,22 @@ interface ToolOutputMap {
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       } | {
         kind: "new";
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       };
       status: "active" | "paused" | "ended";
@@ -1068,12 +1240,22 @@ interface ToolOutputMap {
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       } | {
         kind: "new";
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       };
       status: "active" | "paused" | "ended";
@@ -1101,12 +1283,22 @@ interface ToolOutputMap {
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       } | {
         kind: "new";
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       };
       status: "active" | "paused" | "ended";
@@ -1133,12 +1325,22 @@ interface ToolOutputMap {
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       } | {
         kind: "new";
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       };
       status: "active" | "paused" | "ended";
@@ -1165,12 +1367,22 @@ interface ToolOutputMap {
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       } | {
         kind: "new";
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       };
       status: "active" | "paused" | "ended";
@@ -1196,12 +1408,22 @@ interface ToolOutputMap {
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       } | {
         kind: "new";
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       };
       status: "active" | "paused" | "ended";
@@ -1229,12 +1451,22 @@ interface ToolOutputMap {
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       } | {
         kind: "new";
         create: {
           cwd?: string;
           agentPreset?: string;
+          model?: {
+            provider: string;
+            model: string;
+            reasoningEffort?: string;
+          };
         };
       };
       status: "active" | "paused" | "ended";
@@ -1272,12 +1504,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -1304,12 +1546,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -1337,12 +1589,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -1369,12 +1631,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -1401,12 +1673,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -1432,12 +1714,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -1465,12 +1757,22 @@ interface ToolOutputMap {
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     } | {
       kind: "new";
       create: {
         cwd?: string;
         agentPreset?: string;
+        model?: {
+          provider: string;
+          model: string;
+          reasoningEffort?: string;
+        };
       };
     };
     status: "active" | "paused" | "ended";
@@ -1581,10 +1883,6 @@ interface ToolOutputMap {
     agentsStarted: number;
     result: JsonValue;
   };
-  working_directory: {
-    /** Current absolute working directory. */
-    cwd: string;
-  };
   write: {
     /** Canonical absolute path in the filesystem execution world. */
     path: string;
@@ -1606,4 +1904,4 @@ declare const tools: {
 }
 ```
 
-Prefer showing the primary results within your final response alongside a brief explanation. Use ![Description](<path/to/image.png>) when an image supports an explanation or comparison. Use [Description](<path/to/image.png>) when referring to an image or listing files. Enclose Markdown file destinations in angle brackets, especially paths containing spaces. Do not call present just to list edited source files, or run commands to check whether a diff view will appear. Use present to publish complete deliverables, including images, Office documents, spreadsheets, and slide decks, when separate access helps the user. Hosts that support file cards can show the presented file with preview and open actions. Avoid repeating results already shown inline unless the separate card adds useful access. Outside commands, configuration expressions, and code blocks, link every mention of an existing file, including repeats and tables, to its full path relative to the working directory or absolute; append #L24 or #L24-L30 to the target for known lines. Use the filename or a clear alias as the label, adding only enough parent directories to distinguish files; keep full paths out of labels. Default to the name alone; when precise locations matter, append :24 or :24–30, with no # or L in the line suffix.
+Prefer showing the primary results within your final response alongside a brief explanation. Use ![Description](</absolute/path/to/image.png>) when an image supports an explanation or comparison. Use [Description](</absolute/path/to/image.png>) when referring to an image or listing files. Enclose Markdown file destinations in angle brackets, especially paths containing spaces. Do not call present just to list edited source files, or run commands to check whether a diff view will appear. Use present to publish complete deliverables, including images, Office documents, spreadsheets, and slide decks, when separate access helps the user. Hosts that support file cards can show the presented file with preview and open actions. Avoid repeating results already shown inline unless the separate card adds useful access. Outside commands, configuration expressions, and code blocks, link every mention of an existing file, including repeats and tables, to its absolute path; append #L24 or #L24-L30 to the target for known lines. Use the filename or a clear alias as the label, adding only enough parent directories to distinguish files; keep full paths out of labels. Default to the name alone; when precise locations matter, append :24 or :24–30, with no # or L in the line suffix.

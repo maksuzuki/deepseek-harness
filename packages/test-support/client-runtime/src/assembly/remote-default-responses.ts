@@ -17,6 +17,9 @@ export const remoteDefaultResponses: RemoteTable = {
     'workspace/initializeDefault': ok(undefined),
     // ui-settings `mirror.ensure()` at apply and again on `connection/reset`.
     'settings/describe': ok({ writable: true, hasDocument: false, namespaces: [] }),
+    // remote-connection reads the advertised address when its settings section registers.
+    'remoteConnection/status': ok({ url: 'http://localhost:3000/', availability: 'unreachable-host', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 }),
+    'remoteConnection/loginUrl': { ok: false, error: { code: 'remote-connection/token-unavailable', message: 'Token login is not enabled for this Host.', details: {} } },
     // ui-model-selection `ModelDirectoryResolver` constructor.
     'session/modelCatalog': ok({
       default: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
@@ -45,6 +48,8 @@ export const remoteDefaultResponses: RemoteTable = {
     'account/reportNotificationEvent': ok(true),
     // ui-git-branch composer chip for the first Session whose input bar mounts; fixture directories are not checkouts.
     'workspaceGit/status': ok({ kind: 'none' }),
+    // ui-settings-models-signin lists the provider flows its Models-page section offers; the fixture composition registers none.
+    'modelSignIn/list': ok([]),
   },
   // Stream endpoints the roster opens later than boot; declared so a spec that forgets the script gets a stream miss.
   streams: [
@@ -63,5 +68,9 @@ export const remoteDefaultResponses: RemoteTable = {
     'remoteAccess/follow': openStream([{ type: 'baseline', owner: true }]),
     // ui-sidebar-terminal header entry `agent-terminals`: the displayed Session's terminal roster, then open.
     'terminal/watch': openStream([[]]),
+    // ui-connector-account `apply`: the registered connector accounts, none in a default composition, then open.
+    'connectorAccounts/watch': openStream([{ accounts: [] }]),
+    // client-hmr browser `apply`: open without a baseline, so the page keeps the boot graph the harness composed.
+    'pluginEvents/follow': openStream(),
   },
 }

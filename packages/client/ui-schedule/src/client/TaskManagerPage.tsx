@@ -5,12 +5,13 @@ import {
   Button, IconClockOutlineRegular, IconCloseOutlineRegular, IconEllipsisOutlineRegular, IconPlusOutlineRegular,
   IconSearchOutlineRegular, IconTrashOutlineRegular, IconChevronDownOutlineRegular, IconEditOutlineRegular,
   Input, Menu, MenuItemButton, Modal, ReferenceIconRegular, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ScheduleId, ScheduleCatalogEntry, ScheduleCreateRequest } from '@deepseek-ai/dsh-schedule/client'
 import type { TaskCreateOutcome } from './TaskDetail.tsx'
 import type { TaskEditorStoreProps } from './editor-store.ts'
+import type { ModelCatalogInjected } from './model-catalog.ts'
 import { taskNextRunAt, taskSessionId } from './task-record.ts'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { CatalogSnapshot } from './catalog-source.ts'
@@ -20,17 +21,24 @@ import { useRelativeClock } from './relative-clock.ts'
 import { formatScheduleFrequency, nextRunParts, taskName, zoneLabel } from './schedule-format.ts'
 import type { FrequencyZone } from './schedule-format.ts'
 import { ScheduleEmptyIllustration } from './ScheduleEmptyIllustration.tsx'
+import { ScheduleRecommendations } from './ScheduleRecommendations.tsx'
 import css from './TaskManagerPage.module.css'
 
 /** Injected catalog and task actions for the management page. */
 export interface TaskManagerInjected extends TaskDetailInjected {
-  /** Host task catalog with its query and deletion state. */
-  readonly hooks: { readonly catalog: HostObservable<CatalogSnapshot<ScheduleCatalogEntry>> }
+  /** Host task catalog with its query and deletion state, plus the shared model catalog. */
+  readonly hooks: { readonly catalog: HostObservable<CatalogSnapshot<ScheduleCatalogEntry>> } & ModelCatalogInjected['hooks']
   /**
    * Start a new Session, where a reminder is created by asking the model to
    * schedule it, using the existing new-conversation action.
    */
   readonly onNewTask: () => void
+  /**
+   * Start a new Session with a recommended task's request prefilled, through
+   * the same new-conversation action as `onNewTask`.
+   * @param prompt - the recommendation's localized request.
+   */
+  readonly onUseRecommendation: (prompt: string) => void
   /**
    * Remove every ended Host task, after this page has confirmed the action.
    *
@@ -59,10 +67,11 @@ type StatusFilter = 'all' | ScheduleCatalogEntry['status']
  * @returns the searchable task list beside the selected task's detail.
  */
 export function TaskManagerPage(props: TaskManagerPageProps) {
-  const { useCatalog, onNewTask, onClearEnded, onRetry, onCreateTask, t } = props
+  const { useCatalog, useModelCatalog, onNewTask, onUseRecommendation, onClearEnded, onRetry, onCreateTask, t } = props
   const [createMenuOpen, setCreateMenuOpen] = useState(false)
   const [manualOpen, setManualOpen] = useState(false)
   const catalog = useCatalog(snapshot => snapshot)
+  const modelCatalog = useModelCatalog(snapshot => snapshot)
   const { records, status } = catalog
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active')
@@ -74,7 +83,7 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
   // rather than a value sampled at mount: a catalog refresh can move the target
   // this text describes.
   const now = useRelativeClock()
-  const detail = useTaskDetail(props, catalog, selectedId ?? undefined)
+  const detail = useTaskDetail(props, catalog, selectedId ?? undefined, modelCatalog)
   const { record: catalogRecord, task: selected,
     props: { id: detailId, confirmId, onConfirm: setConfirmId, onTabChange: setTab } } = detail
   const rowRef = useRef<HTMLButtonElement | null>(null)
@@ -101,6 +110,8 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
   ), [records, statusFilter])
   const rows = useMemo(() => rowIndex.search(search), [rowIndex, search])
 
+  const showRecommendations = status === 'ready' && rows.length === 0 && search.trim() === ''
+    && (statusFilter === 'active' || statusFilter === 'all')
   const emptyTitle = search.trim() !== '' ? 'list.noMatches'
     : statusFilter === 'paused' ? 'list.emptyPaused'
       : statusFilter === 'ended' ? 'list.emptyInactive'
@@ -276,7 +287,7 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
                 </Tooltip>}
               />}
             </div>
-            <div className={css.list}>
+            <div className={clsx(css.list, showRecommendations && css.listWithRecommendations)}>
               {selected === undefined && <CatalogFeedback status={status} populated={rows.length > 0} onRetry={onRetry} t={t} />}
               {status === 'ready' && rows.length === 0 && <div className={css.empty} role="status">
                 <ScheduleEmptyIllustration className={css.emptyIllustration} />
@@ -285,6 +296,7 @@ export function TaskManagerPage(props: TaskManagerPageProps) {
                   {t('empty.action')}
                 </Button>
               </div>}
+              {showRecommendations && <ScheduleRecommendations t={t} onUse={onUseRecommendation} />}
               <ul className={css.listRows} aria-label={t('list.label')} aria-busy={status === 'loading'}>
                 {rows.map((record) => {
                   // One pair per row: the same absolute stamp and distance reach

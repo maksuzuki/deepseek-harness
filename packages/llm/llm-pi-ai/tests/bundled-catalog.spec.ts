@@ -9,7 +9,7 @@ import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { resolveProfiles } from '../src/config.ts'
-import { BUNDLED_PROVIDERS, bundledProvider } from '../src/bundled-catalog.ts'
+import { BUNDLED_PROVIDERS, bundledModel, bundledProvider } from '../src/bundled-catalog.ts'
 import { assemble } from './assemble.ts'
 import { memoryAuth } from './auth-double.ts'
 import { closeMockServers, mockServer } from './mock-server.ts'
@@ -52,23 +52,10 @@ describe('bundled catalog', () => {
     expect(models.map(model => model.id)).toContain('kimi-k3')
   })
 
-  it('advertises the 1017 release badge only for the pinned Flash build', async () => {
-    const ctx = await harness({ providers: { 'ollama-cloud': { apiKeyEnv: KEY_ENV } } })
-    const models = await ctx.llm.listModels('ollama-cloud')
-
-    expect(models.find(model => model.id === 'deepseek-v4.1-flash:1017')?.badge)
-      .toEqual({ text: '1017', tone: 'info' })
-    // Every other bundled model keeps its catalog name alone.
-    expect(models.filter(model => model.id !== 'deepseek-v4.1-flash:1017').map(model => model.badge))
-      .toEqual(models.filter(model => model.id !== 'deepseek-v4.1-flash:1017').map(() => undefined))
-  })
-
   it('serves the pinned 1017 build under DeepSeek\'s own name and no untagged entry', async () => {
     const ctx = await harness({ providers: { 'ollama-cloud': { apiKeyEnv: KEY_ENV } } })
     const info = await ctx.llm.resolveModelInfo('ollama-cloud', 'deepseek-v4.1-flash:1017')
 
-    // The name is DeepSeek's own for this build, so the composer badge that
-    // marks it on the DeepSeek routes matches here too.
     expect(info.name).toBe('DeepSeek-V4.1-Flash')
     expect(info.context?.contextWindow).toBe(1_048_576)
     expect(info.inputModalities).toEqual(['text', 'image'])
@@ -115,11 +102,14 @@ describe('bundled catalog', () => {
     expect(info.reasoning?.efforts.map(effort => effort.id)).toContain('high')
   })
 
-  it('reports no reasoning for a model that does not reason', async () => {
-    const ctx = await harness({ providers: { 'ollama-cloud': { apiKeyEnv: KEY_ENV } } })
-    const info = await ctx.llm.resolveModelInfo('ollama-cloud', 'mistral-large-3:675b')
+  it('omits thinking levels for a bundled entry that does not reason', () => {
+    const bundle = bundledProvider('ollama-cloud')!
+    const descriptor = bundledModel('ollama-cloud', bundle, {
+      id: 'plain-completion', name: 'Plain Completion', contextWindow: 8_192, maxTokens: 1_024,
+      input: ['text'] as const, reasoning: false, supportsOff: false,
+    })
 
-    expect(info.reasoning).toBeUndefined()
+    expect(descriptor.thinkingLevelMap).toBeUndefined()
   })
 
   it('lets configuration correct a bundled capacity', async () => {
@@ -215,10 +205,35 @@ describe('bundled catalog', () => {
     const ctx = await harness({ providers: { 'ollama-cloud': { apiKeyEnv: KEY_ENV } } })
     const listed = await ctx.llm.listModels('ollama-cloud')
     expect(listed.map(model => model.id)).toEqual(expect.arrayContaining([
+      'ergo',
+      'glm-5.4',
+      'hy4',
+      'inkling-2-small',
       'kimi-k3.1-pro',
       'mimo-v2.6-flash',
       'mimo-v2.6-pro',
     ]))
+    // The service retired these models; the bundle follows its current listing.
+    for (const retired of ['minimax-m2.7', 'mistral-large-3:675b', 'nemotron-3-nano:30b']) {
+      expect(listed.map(model => model.id)).not.toContain(retired)
+    }
+    const inkling = await ctx.llm.resolveModelInfo('ollama-cloud', 'inkling-2-small')
+    expect(inkling.context?.contextWindow).toBe(1_048_576)
+    expect(inkling.inputModalities).toEqual(['text', 'image'])
+    expect(inkling.reasoning?.efforts.map(effort => effort.id)).toContain('off')
+
+    const hy4 = await ctx.llm.resolveModelInfo('ollama-cloud', 'hy4')
+    expect(hy4.context?.contextWindow).toBe(1_048_576)
+    expect(hy4.inputModalities).toEqual(['text', 'image'])
+    expect(hy4.reasoning?.efforts.map(effort => effort.id)).toContain('off')
+
+    const glm = await ctx.llm.resolveModelInfo('ollama-cloud', 'glm-5.4')
+    expect(glm.inputModalities).toEqual(['text', 'image'])
+    expect(glm.reasoning?.efforts.map(effort => effort.id)).not.toContain('off')
+
+    const ergo = await ctx.llm.resolveModelInfo('ollama-cloud', 'ergo')
+    expect(ergo.inputModalities).toEqual(['text'])
+    expect(ergo.reasoning?.efforts.map(effort => effort.id)).not.toContain('off')
     // Each carries the capacity and modalities its endpoint reports, so the
     // picker, compaction, and image admission plan against real values.
     const mimo = await ctx.llm.resolveModelInfo('ollama-cloud', 'mimo-v2.6-flash')
@@ -231,6 +246,9 @@ describe('bundled catalog', () => {
     // The endpoint rejects a larger max_tokens outright and names this ceiling.
     expect(models.find(entry => entry.id === 'mimo-v2.6-pro')?.maxTokens).toBe(131_072)
     expect(models.find(entry => entry.id === 'kimi-k3.1-pro')?.maxTokens).toBe(1_048_576)
+    expect(models.find(entry => entry.id === 'hy4')?.maxTokens).toBe(131_072)
+    expect(models.find(entry => entry.id === 'glm-5.4')?.maxTokens).toBe(131_072)
+    expect(models.find(entry => entry.id === 'ergo')?.maxTokens).toBe(131_072)
   })
 
   it('sends a bundled model to the route endpoint under its own protocol', async () => {

@@ -38,15 +38,25 @@ export interface ModelMenuControls {
 /** Root-menu controls for opening plugin-owned settings panes. */
 export type ModelMenuOptions = ModelMenuControls & {
   /**
+   * The selection the menu is showing, so a row can speak about the model it
+   * describes. Null while nothing is selected — a blank Session whose catalog
+   * has not resolved a default yet.
+   */
+  current: ModelSelection | null
+  /**
    * Open pane.key in conversation.input.model.pane with pane.title as its localized accessible name.
    * The root button's data-model-menu-pane must match pane.key for focus return.
    */
   openPane: (pane: ModelMenuPaneRef) => void
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
-    /** Session options appended after model and reasoning controls in the root menu. */
+    /**
+     * Session options appended after model and reasoning controls in the root menu.
+     * Render each interactive entry as a `button` with role `menuitem`, `menuitemradio`, or `switch`:
+     * Arrow keys and Tab reach only those rows.
+     */
     'conversation.input.model.options': {
       kind: 'list'
       scope: 'session'

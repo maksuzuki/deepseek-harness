@@ -1,5 +1,5 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as PtcToolExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -7,7 +7,8 @@ import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
-import type { ToolExecutionToken } from '@deepseek-ai/dsh-tools'
+import { type ToolExecutionToken } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import ScheduleService, {
   DEFAULT_LIST_LIMIT,
   MAX_LIST_LIMIT,
@@ -42,7 +43,24 @@ const INTERNAL_ERROR = { code: 'internal_error', message: 'The schedule operatio
 const TWO_LINES = { code: 'invalid_rule', message: 'rrule must contain one DTSTART line followed by one RRULE line.' }
 const DELETE_ONLY = { code: 'invalid_selector', message: 'delete accepts only id, action, and expectedUpdatedAt.' }
 const UPDATE_FIELD = {
-  code: 'invalid_selector', message: 'update requires at least one of title, prompt, rrule, target, or active.',
+  code: 'invalid_selector',
+  message: 'update requires at least one of title, prompt, rrule, target, active, provider, model, or reasoning_effort.',
+}
+const MODEL = { provider: 'deepseek-official', model: 'deepseek-pro' }
+const INCOMPLETE_ROUTE = {
+  code: 'invalid_selector',
+  message: 'provider and model must be supplied together; reasoning_effort also requires both.',
+}
+const EMPTY_ROUTE = {
+  code: 'invalid_selector', message: 'provider, model, and reasoning_effort must be non-empty when present.',
+}
+const EXISTING_SESSION_MODEL = {
+  code: 'invalid_selector',
+  message: 'this_session delivers to an existing session, which keeps its own model; provider, model, and reasoning_effort apply only to new_once and new targets.',
+}
+const STORED_SESSION_MODEL = {
+  code: 'invalid_selector',
+  message: 'This task delivers to an existing session, which keeps its own model; supply target new_once or new with provider and model to select a model.',
 }
 
 const tests: Awaited<ReturnType<typeof harness>>[] = []
@@ -126,10 +144,17 @@ async function createOther(test: Setup) {
   }, brandString<SessionId>('other-session')))
 }
 
+/** Provide the Host LLM registry that accepts every creation model route. */
+function acceptModels(test: Setup) {
+  const resolveCallConfig = vi.fn(async (config: unknown) => config)
+  test.ctx.provide('llm', { resolveCallConfig } as never)
+  return resolveCallConfig
+}
+
 describe('Schedule model tools', () => {
   it('registers the four tools only in the mounting Agent scope', async () => {
     const test = await setup()
-    expect(test.ctx.tools.schemas(test.agent).map(schema => schema.name).sort()).toEqual(TOOL_NAMES)
+    expect(test.ctx.tools.getAll(test.agent).map(schema => schema.name).sort()).toEqual(TOOL_NAMES)
     const parallel = (name: string, args: Record<string, unknown>) => test.ctx.tools.get(name, test.agent)?.isConcurrencySafe?.(args)
     expect(parallel('schedule_list', {})).toBe(true)
     expect(parallel('schedule_view', { id: 'task' })).toBe(true)
@@ -155,11 +180,11 @@ describe('Schedule model tools', () => {
     expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: test.agent }))).not.toContain(AUTHORIZATION)
     const later = agentFor(test.ctx, 'later')
     await mountToolSchedule(test.ctx, later)
-    expect(test.ctx.tools.schemas(later)).toEqual([])
+    expect(test.ctx.tools.getAll(later)).toEqual([])
     expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: later }))).not.toContain(AUTHORIZATION)
     await test.ctx.plugin(ScheduleService)
     for (const agent of [test.agent, later]) {
-      expect(test.ctx.tools.schemas(agent).map(schema => schema.name).sort()).toEqual(TOOL_NAMES)
+      expect(test.ctx.tools.getAll(agent).map(schema => schema.name).sort()).toEqual(TOOL_NAMES)
       expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: agent })).split(AUTHORIZATION)).toHaveLength(2)
     }
   })
@@ -167,10 +192,10 @@ describe('Schedule model tools', () => {
   it('removes scoped guidance with its plugin and registers it once after remounting', async () => {
     const test = await setup()
     await test.scope.dispose()
-    expect(test.ctx.tools.schemas(test.agent)).toEqual([])
+    expect(test.ctx.tools.getAll(test.agent)).toEqual([])
     expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: test.agent }))).not.toContain(AUTHORIZATION)
     await mountToolSchedule(test.ctx, test.agent)
-    expect(test.ctx.tools.schemas(test.agent).map(schema => schema.name).sort()).toEqual(TOOL_NAMES)
+    expect(test.ctx.tools.getAll(test.agent).map(schema => schema.name).sort()).toEqual(TOOL_NAMES)
     expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: test.agent })).split(AUTHORIZATION)).toHaveLength(2)
   })
 
@@ -178,12 +203,12 @@ describe('Schedule model tools', () => {
     const test = await setup()
     if (mode === 'ptc') {
       await test.ctx.plugin(PromptRuntime)
-      await test.scope.ctx.plugin(PtcToolExecutor)
+      await test.scope.ctx.plugin(PtcToolRegistry)
     }
-    const assembly = await test.ctx.systemPrompt.assemble({ scope: test.agent })
+    const assembly = await test.ctx.systemPrompt.assemble({ scope: test.agent, toolStep: ToolStep.capture(test.ctx.tools, test.agent) })
     expect(renderPrompt(assembly).split(AUTHORIZATION)).toHaveLength(2)
     expect(assembly.tools.map(tool => tool.name).sort()).toEqual(mode === 'ptc' ? ['run_code'] : TOOL_NAMES)
-    for (const tool of test.ctx.tools.schemas(test.agent)) expect(tool.description).not.toContain(AUTHORIZATION)
+    for (const tool of test.ctx.tools.getAll(test.agent)) expect(tool.description).not.toContain(AUTHORIZATION)
     if (mode === 'ptc') {
       const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
       expect(sdk).toContain('schedule_create')
@@ -193,10 +218,10 @@ describe('Schedule model tools', () => {
   })
 
   it.each([
-    { allow: ['schedule_create', 'schedule_list', 'schedule_view'], visible: true },
-    { allow: ['schedule_edit', 'schedule_list', 'schedule_view'], visible: true },
-    { allow: ['schedule_list', 'schedule_view'], visible: false },
-  ])('shows shared guidance only with a visible mutation tool: $allow', async ({ allow, visible }) => {
+    { allow: ['schedule_create', 'schedule_list', 'schedule_view'] },
+    { allow: ['schedule_edit', 'schedule_list', 'schedule_view'] },
+    { allow: ['schedule_list', 'schedule_view'] },
+  ])('shows the shared guidance while a scope allows schedule_create or schedule_edit: $allow', async ({ allow }) => {
     const test = await setup()
     const agent = agentFor(test.ctx, 'restricted')
     const scope = createScope(test.ctx, agent, { parent: test.agent })
@@ -205,10 +230,11 @@ describe('Schedule model tools', () => {
         { inject: ['tools'] }))
       const assembly = await test.ctx.systemPrompt.assemble({ scope: agent })
       expect(assembly.tools.map(tool => tool.name)).toEqual(allow)
-      expect(renderPrompt(assembly).split(AUTHORIZATION)).toHaveLength(visible ? 2 : 1)
+      const managed = allow.includes('schedule_create') || allow.includes('schedule_edit')
+      expect(renderPrompt(assembly).split(AUTHORIZATION)).toHaveLength(managed ? 2 : 1)
       expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: test.agent }))).toContain(AUTHORIZATION)
       await restriction.dispose()
-      expect(test.ctx.tools.schemas(agent).map(tool => tool.name).sort()).toEqual(TOOL_NAMES)
+      expect(test.ctx.tools.getAll(agent).map(tool => tool.name).sort()).toEqual(TOOL_NAMES)
       expect(renderPrompt(await test.ctx.systemPrompt.assemble({ scope: agent })).split(AUTHORIZATION)).toHaveLength(2)
     } finally {
       await scope.dispose()
@@ -261,7 +287,7 @@ describe('Schedule model tools', () => {
 
   it('describes the create parameters for the model', async () => {
     const test = await setup()
-    const schema = test.ctx.tools.schemas(test.agent).find(candidate => candidate.name === 'schedule_create')
+    const schema = test.ctx.tools.getAll(test.agent).find(candidate => candidate.name === 'schedule_create')
     expect(schema?.parameters).toMatchObject({
       required: ['title', 'prompt', 'rrule', 'target'],
       properties: {
@@ -275,7 +301,8 @@ describe('Schedule model tools', () => {
           enum: ['this_session', 'new_once', 'new'],
           description: expect.stringContaining(
             'new_once delivers to the same new session every time, opened at the first delivery; new opens a different '
-            + 'new session for every delivery. New sessions use this session\'s working directory and preset.',
+            + 'new session for every delivery. New sessions use this session\'s working directory and preset, '
+            + 'and any model selected by provider, model, and reasoning_effort.',
           ) as string,
         },
       },
@@ -284,7 +311,7 @@ describe('Schedule model tools', () => {
 
   it.each(['schedule_create', 'schedule_edit'])('keeps %s authoring guidance RRULE-only', async (name) => {
     const test = await setup()
-    const schema = test.ctx.tools.schemas(test.agent).find(candidate => candidate.name === name)
+    const schema = test.ctx.tools.getAll(test.agent).find(candidate => candidate.name === name)
     expect(schema).toBeDefined()
     const authoring = JSON.stringify({ description: schema?.description, parameters: schema?.parameters })
     expect(authoring).toMatch(/\brrule\b/i)
@@ -294,9 +321,12 @@ describe('Schedule model tools', () => {
 
   it('keeps the RRULE example copyable as a quoted string in the PTC SDK', async () => {
     const test = await setup()
+    // Under the PTC root `schedule_create` is a program binding, so the decoded example runs through the definition.
+    const create = test.ctx.tools.get('schedule_create', test.agent)
+    if (create === undefined) throw new Error('missing schedule_create')
     await test.ctx.plugin(PromptRuntime)
-    await test.scope.ctx.plugin(PtcToolExecutor)
-    const assembly = await test.ctx.systemPrompt.assemble({ scope: test.agent })
+    await test.scope.ctx.plugin(PtcToolRegistry)
+    const assembly = await test.ctx.systemPrompt.assemble({ scope: test.agent, toolStep: ToolStep.capture(test.ctx.tools, test.agent) })
     const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
     const example = /Example: ("[^"\n]+")/.exec(sdk)?.[1]
     expect(example).toContain('\\nRRULE:')
@@ -304,7 +334,10 @@ describe('Schedule model tools', () => {
     expect(typeof rrule).toBe('string')
     if (typeof rrule !== 'string') throw new Error('missing RRULE string example')
     expect(rrule).toContain('\nRRULE:')
-    expect(await call(test, 'schedule_create', { ...TASK, rrule })).toMatchObject({ kind: 'rrule' })
+    expect(await create.execute({ ...TASK, rrule }, {
+      callId: brandString<ToolCallId>('sdk-example'), rootCallId: brandString<ToolCallId>('sdk-example'), token: Symbol('sdk-example') as ToolExecutionToken,
+      name: 'schedule_create', arguments: { ...TASK, rrule }, agent: test.agent, signal: new AbortController().signal, deferContext() {}, concludeTurn() {},
+    })).toMatchObject({ kind: 'rrule' })
   })
 
   it.each([
@@ -313,7 +346,7 @@ describe('Schedule model tools', () => {
   ])('names the configured spacing of new deliveries in the target description: $newSessionIntervalSeconds s',
     async ({ newSessionIntervalSeconds, spacing }) => {
       const test = await setup({ config: { newSessionIntervalSeconds } })
-      const schema = test.ctx.tools.schemas(test.agent).find(candidate => candidate.name === 'schedule_create')
+      const schema = test.ctx.tools.getAll(test.agent).find(candidate => candidate.name === 'schedule_create')
       expect(schema?.parameters).toMatchObject({
         properties: {
           target: {
@@ -362,12 +395,171 @@ describe('Schedule model tools', () => {
     expect(test.createSession).not.toHaveBeenCalled()
   })
 
+  it.each(['new_once', 'new'] as const)('replaces only the model of a %s task and keeps its creation values', async (kind) => {
+    const test = await setupWithPreset()
+    acceptModels(test)
+    const task = await createTask(test, { target: kind, ...MODEL })
+    const editor = agentFor(test.ctx, 'editor', { cwd: '/other' })
+    await mountToolSchedule(test.ctx, editor)
+    test.composedPreset.mockClear()
+    const edited = await execute(test, 'schedule_edit', {
+      id: task.id, action: 'update', provider: 'deepseek-official', model: 'deepseek-flash', reasoning_effort: 'off',
+    }, editor)
+    expect(edited.isError).toBe(false)
+    expect(edited.value).toMatchObject({
+      target: {
+        kind,
+        create: {
+          cwd: '/work', agentPreset: 'research',
+          model: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'off' },
+        },
+      },
+    })
+    expect(test.composedPreset).not.toHaveBeenCalled()
+    expect(await stored(test, task.id)).toEqual(edited.value)
+  })
+
+  it('replaces a target with the editing Session context and the selected model', async () => {
+    const test = await setupWithPreset()
+    acceptModels(test)
+    const task = await createTask(test, { target: 'new' })
+    const editor = agentFor(test.ctx, 'editor', { cwd: '/other' })
+    await mountToolSchedule(test.ctx, editor)
+    test.composedPreset.mockReturnValue('editor-preset')
+    const replaced = await execute(test, 'schedule_edit', { id: task.id, action: 'update', target: 'new_once', ...MODEL }, editor)
+    expect(replaced.isError).toBe(false)
+    expect(replaced.value).toMatchObject({
+      target: { kind: 'new_once', create: { cwd: '/other', agentPreset: 'editor-preset', model: MODEL } },
+    })
+  })
+
+  it('drops the stored model when an update replaces the target without a model', async () => {
+    const test = await setup()
+    acceptModels(test)
+    const task = await createTask(test, { target: 'new', ...MODEL })
+    const replaced = await call(test, 'schedule_edit', { id: task.id, action: 'update', target: 'new' })
+    expect(replaced).toMatchObject({ target: { kind: 'new', create: {} } })
+    expect(replaced).not.toHaveProperty('target.create.model')
+  })
+
+  it('refuses a model selection for a task that delivers to an existing session', async () => {
+    const test = await setup()
+    const task = await createTask(test)
+    expect(await call(test, 'schedule_edit', { id: task.id, action: 'update', ...MODEL })).toEqual(STORED_SESSION_MODEL)
+    expect(await stored(test, task.id)).toEqual(task)
+    expect(await call(test, 'schedule_edit', { id: task.id, action: 'update', target: 'this_session', ...MODEL }))
+      .toEqual(EXISTING_SESSION_MODEL)
+    expect(await stored(test, task.id)).toEqual(task)
+  })
+
+  it('reports a missing task for an update that changes only the model', async () => {
+    const test = await setup()
+    expect(await call(test, 'schedule_edit', { id: 'missing', action: 'update', ...MODEL }))
+      .toEqual({ id: 'missing', code: 'schedule_not_found' })
+  })
+
+  it('reports a creation model route that the Host cannot validate and stores nothing', async () => {
+    const test = await setup()
+    expect(await call(test, 'schedule_create', { ...TASK, target: 'new', ...MODEL })).toEqual({
+      code: 'model_unavailable',
+      message: expect.stringContaining('cannot validate a model selection') as string,
+    })
+    expect((await test.service.list({})).total).toBe(0)
+  })
+
+  it('reports a creation model route that the Host cannot resolve and stores nothing', async () => {
+    const test = await setup()
+    test.ctx.provide('llm', { resolveCallConfig: async () => { throw new Error('unknown model "deepseek-pro"') } } as never)
+    expect(await call(test, 'schedule_create', { ...TASK, target: 'new', ...MODEL })).toEqual({
+      code: 'model_unavailable',
+      message: expect.stringContaining('unknown model "deepseek-pro"') as string,
+    })
+    expect((await test.service.list({})).total).toBe(0)
+  })
+
+  it('reports an unavailable replacement model route and keeps the task', async () => {
+    const test = await setup()
+    const resolveCallConfig = acceptModels(test)
+    const task = await createTask(test, { target: 'new', ...MODEL })
+    resolveCallConfig.mockRejectedValueOnce(new Error('route retired'))
+    expect(await call(test, 'schedule_edit', {
+      id: task.id, action: 'update', provider: 'deepseek-official', model: 'deepseek-flash',
+    })).toEqual({
+      code: 'model_unavailable',
+      message: expect.stringContaining('route retired') as string,
+    })
+    expect(await stored(test, task.id)).toEqual(task)
+  })
+
   it('targets a new Session per delivery for new, omitting creation values the caller lacks', async () => {
     const test = await setupWithPreset()
     const task = await createTask(test, { target: 'new' })
     expect(task.target).toEqual({ kind: 'new', create: { cwd: '/work', agentPreset: 'research' } })
     const bare = await createTask(await setup(), { target: 'new' })
     expect(bare.target).toEqual({ kind: 'new', create: {} })
+  })
+
+  it('adds a selected model route to a creating target and validates it once', async () => {
+    const test = await setupWithPreset()
+    const resolveCallConfig = acceptModels(test)
+    const routed = await createTask(test, { target: 'new', ...MODEL, reasoning_effort: 'high' })
+    expect(routed.target).toEqual({
+      kind: 'new',
+      create: {
+        cwd: '/work', agentPreset: 'research',
+        model: { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' },
+      },
+    })
+    expect(resolveCallConfig).toHaveBeenCalledOnce()
+    expect(resolveCallConfig.mock.calls[0]?.[0]).toEqual({
+      provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high',
+    })
+    const reserved = await createTask(test, { target: 'new_once', ...MODEL })
+    expect(reserved.target).toMatchObject({
+      kind: 'new_once',
+      create: { cwd: '/work', agentPreset: 'research', model: MODEL },
+    })
+    expect(resolveCallConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it('echoes the selected model through create, view, and list results', async () => {
+    const test = await setup()
+    acceptModels(test)
+    const model = { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'high' }
+    const created = await call(test, 'schedule_create', { ...TASK, target: 'new', ...MODEL, reasoning_effort: 'high' })
+    expect(created).toMatchObject({ target: { kind: 'new', create: { model } } })
+    const { id } = created as { id: string }
+    expect(await call(test, 'schedule_view', { id })).toMatchObject({ target: { kind: 'new', create: { model } } })
+    expect(await call(test, 'schedule_list', {})).toMatchObject({ items: [{ target: { kind: 'new', create: { model } } }] })
+  })
+
+  it('refuses a model route on this_session without reaching the service', async () => {
+    const test = await setup()
+    const create = vi.spyOn(test.service, 'create')
+    expect(await call(test, 'schedule_create', { ...TASK, target: 'this_session', ...MODEL })).toEqual(EXISTING_SESSION_MODEL)
+    expect(create).not.toHaveBeenCalled()
+    expect((await test.service.list({})).total).toBe(0)
+  })
+
+  it.each([
+    { input: 'provider only', args: { provider: 'deepseek-official' } },
+    { input: 'model only', args: { model: 'deepseek-pro' } },
+    { input: 'reasoning effort only', args: { reasoning_effort: 'high' } },
+    { input: 'an effort beside provider', args: { provider: 'deepseek-official', reasoning_effort: 'high' } },
+  ])('refuses $input without storing a task', async ({ args }) => {
+    const test = await setup()
+    expect(await call(test, 'schedule_create', { ...TASK, target: 'new', ...args })).toEqual(INCOMPLETE_ROUTE)
+    expect((await test.service.list({})).total).toBe(0)
+  })
+
+  it.each([
+    { provider: '', model: 'deepseek-pro' },
+    { provider: 'deepseek-official', model: '' },
+    { provider: 'deepseek-official', model: 'deepseek-pro', reasoning_effort: '' },
+  ])('refuses the empty model route value %j without storing a task', async (model) => {
+    const test = await setup()
+    expect(await call(test, 'schedule_create', { ...TASK, target: 'new', ...model })).toEqual(EMPTY_ROUTE)
+    expect((await test.service.list({})).total).toBe(0)
   })
 
   it.each([

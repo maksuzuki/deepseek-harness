@@ -1,4 +1,4 @@
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Fiber } from '@deepseek-ai/cordis'
@@ -115,7 +115,7 @@ async function harness(
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
   beforeRetry?.(ctx)
   adapter.configureRetryPolicies(policies)
@@ -249,7 +249,7 @@ describe('provider-routed retry policy', () => {
       step: 1,
       retry: 1,
       maxRetries: 1,
-      policyKey: '["normal","code","MALFORMED_TOOL_ARGUMENTS"]',
+      policyKey: '["normal","code","INVALID_TOOL_ARGUMENTS"]',
       failure: { code: MALFORMED_TOOL_ARGUMENTS_CODE },
     })
     expect(toolExecutions).toBe(0)

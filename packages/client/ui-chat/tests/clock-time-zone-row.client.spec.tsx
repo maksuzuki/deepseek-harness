@@ -4,9 +4,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ClockTimeZone } from '../src/chat-settings.ts'
 import { ClockTimeZoneRow, type ClockTimeZoneRowProps } from '../src/client/settings/ClockTimeZoneRow.tsx'
 import { en, zh } from '../src/client/locale.ts'
@@ -36,7 +36,7 @@ function mount(zone: ClockTimeZone = 'local', dictionary: typeof en | typeof zh 
   const source = createSnapshotStore<ClockTimeZone>(zone)
   const setClockTimeZone = vi.fn((next: ClockTimeZone) => { source.set(next) })
   const props: ClockTimeZoneRowProps = {
-    ...allowAllAccess,
+    ...allowAllAccess, ...responsiveHooks(), ...themeHooks(),
     usePanelInfo: selector => selector({ activePanelId: null }),
     useSessions: emptySessions(),
     useSessionStatus: noPendingInteraction(),

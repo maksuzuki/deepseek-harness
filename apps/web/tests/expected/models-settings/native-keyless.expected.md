@@ -3,8 +3,9 @@
   - navigation:
     - button "通用设置"
     - button "模型"
-    - button "内置插件"
+    - button "插件管理"
     - button "Agent 预设"
+    - button "远程连接"
   - button "打开配置文件"
   - button "关闭"
   - heading "模型" [level=2]
@@ -49,6 +50,7 @@
       - option "qwen-token-plan"
       - option "qwen-token-plan-cn"
       - option "qwen-token-plan-individual"
+      - option "qwen-token-plan-individual-cn"
       - option "radius"
       - option "together"
       - option "vercel-ai-gateway"
@@ -59,6 +61,19 @@
       - option "xiaomi-token-plan-sgp"
       - option "zai"
       - option "zai-coding-cn"
-    - group: 自定义设置
+    - text: 提供方账号 未登录。
+    - paragraph: 在浏览器中继续。若浏览器在另一台机器上，请把它最后显示的 URL 粘贴到面板的输入框中。
+    - button "OpenAI (ChatGPT plan)"
+    - paragraph:
+      - text: 计划用量适用于 ChatGPT Go、Plus、Pro 与 Business 订阅者，其中 Business 受工作区自身控制设置的约束。使用遵循 OpenAI 的「使用 ChatGPT 登录」条款及该计划自身的额度。
+      - link "查看条款":
+        - /url: https://openai.com/zh-Hans/policies/sign-in-with-chatgpt-terms/
+    - region "模型":
+      - button "模型" [expanded]
+      - button "获取可用模型"
+      - paragraph: 正在使用内置目录的全部模型；挑选或添加模型后，只提供列表中的模型
+      - button "添加模型"
+    - region "高级设置":
+      - button "高级设置"
     - button "取消"
     - button "保存"

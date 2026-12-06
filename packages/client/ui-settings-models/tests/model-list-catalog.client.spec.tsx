@@ -20,7 +20,7 @@ function operations(discoverModels: ModelsOperations['discoverModels']): ModelsO
 it('shows a catalog-described model its own capacity as the placeholder', async () => {
   render(<ModelListEditor
     models={[{ id: 'kimi-k3' }]} onChange={vi.fn()} catalogProvider="ollama"
-    probe={{ settingsNs: 'llm-pi-ai', provider: 'ollama' }} disabled={false} t={key => en[key]} onBusyChange={() => {}}
+    probe={{ settingsNs: 'llm-pi-ai', provider: 'ollama' }} disabled={false} attempt={0} t={key => en[key]} onBusyChange={() => {}}
     operations={operations(() => Promise.resolve({
       kind: 'found',
       models: [{ id: 'kimi-k3', contextWindow: 1_048_576, maxTokens: 1_048_576 }],
@@ -39,7 +39,7 @@ it('shows a catalog-described model its own capacity as the placeholder', async 
 it('keeps the adapter magnitude as the placeholder for a model no catalog describes', async () => {
   render(<ModelListEditor
     models={[{ id: 'custom' }]} onChange={vi.fn()} catalogProvider="openai"
-    probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }} disabled={false} t={key => en[key]} onBusyChange={() => {}}
+    probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }} disabled={false} attempt={0} t={key => en[key]} onBusyChange={() => {}}
     operations={operations(() => Promise.resolve({ kind: 'found', models: [] }))}
   />)
   fireEvent.click(screen.getByRole('button', { name: `${en.modelAdvanced} 1` }))
@@ -59,7 +59,7 @@ it('ignores a late catalog response after the provider changes', async () => {
   const onChange = vi.fn()
   const props = {
     models: [{ id: 'm' }], onChange, operations: actions,
-    disabled: false, t: (key: keyof typeof en) => en[key], onBusyChange: () => {},
+    disabled: false, attempt: 0, t: (key: keyof typeof en) => en[key], onBusyChange: () => {},
   }
   const { rerender } = render(<ModelListEditor {...props} catalogProvider="old" probe={{ settingsNs: 'llm-pi-ai', provider: 'old' }} />)
   fireEvent.click(screen.getByRole('button', { name: `${en.modelAdvanced} 1` }))
@@ -76,7 +76,7 @@ it('uses provider input defaults for a model absent from the installed catalog',
   const onChange = vi.fn()
   render(<ModelListEditor
     models={[{ id: 'custom' }]} onChange={onChange} defaultInput={['image']} catalogProvider="openai"
-    probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }} disabled={false} t={key => en[key]} onBusyChange={() => {}}
+    probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }} disabled={false} attempt={0} t={key => en[key]} onBusyChange={() => {}}
     operations={operations(() => Promise.resolve({ kind: 'found', models: [] }))}
   />)
   fireEvent.click(screen.getByRole('button', { name: `${en.modelAdvanced} 1` }))
@@ -92,7 +92,7 @@ it('inherits catalog inputs once an incomplete draft has a model id', async () =
   const props = {
     onChange, catalogProvider: 'openai',
     probe: { settingsNs: 'llm-pi-ai', provider: 'openai' },
-    disabled: false, t: (key: keyof typeof en) => en[key], onBusyChange: () => {},
+    disabled: false, attempt: 0, t: (key: keyof typeof en) => en[key], onBusyChange: () => {},
     operations: operations(() => Promise.resolve({
       kind: 'found', models: [{ id: 'vision', inputModalities: ['text', 'image'] }],
     })),
@@ -121,7 +121,7 @@ it('restores inherited image input after a failed catalog read is retried manual
   const onChange = vi.fn()
   render(<ModelListEditor
     models={[{ id: 'vision' }]} onChange={onChange} catalogProvider="openai"
-    probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }} disabled={false} t={key => en[key]} onBusyChange={() => {}}
+    probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }} disabled={false} attempt={0} t={key => en[key]} onBusyChange={() => {}}
     operations={operations(discover)}
   />)
   await screen.findByText('Catalog unavailable')

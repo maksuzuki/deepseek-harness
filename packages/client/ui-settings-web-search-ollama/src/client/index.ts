@@ -33,7 +33,7 @@ export type {
 } from './ollama-search-card-controller.ts'
 export type { OllamaSearchSettingsLocaleKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Ollama Cloud search settings page copy. */
     'settings.webSearchOllama': OllamaSearchSettingsLocaleKey

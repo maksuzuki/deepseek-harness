@@ -1,6 +1,6 @@
 // Shared time-label helpers for user/assistant message chrome.
 
-import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
+import type { Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ClockTimeZone } from '../../chat-settings.ts'
 
 /** The clock and zone-label share of the conversation dictionary the clock consumes. */

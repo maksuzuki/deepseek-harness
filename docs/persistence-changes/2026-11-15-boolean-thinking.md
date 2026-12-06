@@ -43,7 +43,7 @@ changes:
 <a id="compatibility"></a>
 ## Compatibility
 
-Existing V4 records remain valid because absence means no explicit boolean selection. New readers retain explicit false and distinguish an adapter default through adapterDefaults.thinking. New subagent readers accept descriptor versions 3 and 4; the writer emits version 4 only when explicit Thinking must survive cold resume, and otherwise retains version 3. Older readers may ignore a Thinking selection, but reject a request header with the new adapter-default marker and cannot resume descriptor version 4. Older writers cannot preserve a boolean selection when rewriting it; mixed-version writers must not share one live Session.
+Existing V4 records remain valid because absence means no explicit boolean selection. New readers retain explicit false and distinguish an adapter default through adapterDefaults.thinking. The subagent reader accepts descriptor versions 3 and 4; the current writer emits version 3 and records Thinking in the child model selection. Version 4 remains readable for fork Sessions that stored explicit Thinking in the descriptor. Older readers may ignore a Thinking selection, but reject a request header with the new adapter-default marker and cannot resume descriptor version 4. Older writers cannot preserve a boolean selection when rewriting it; mixed-version writers must not share one live Session.
 
 <a id="verification"></a>
 ## Verification

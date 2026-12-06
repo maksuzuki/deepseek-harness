@@ -23,7 +23,7 @@ import { GuardSettingsCard } from './SettingsCard.tsx'
 import { de, en, es, fr, ja, NS, pt, ru, zh, type GitPushGuardKey } from './locales.ts'
 import { loadState, saveState, type GuardApi } from './state.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Git push guard composer chip copy. */
     'gitPushGuard': GitPushGuardKey

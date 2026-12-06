@@ -3,13 +3,13 @@ import { createPortal } from 'react-dom'
 import {
   IconBranchOutlineRegular,
   useDismissOnOutsidePointer,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceGitStatus } from '@deepseek-ai/dsh-api-workspace-git/types'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: loads the 'workingDirectory' projection key for the immediate refresh.
-import type {} from '@deepseek-ai/dsh-working-directory/client'
+import type {} from '@deepseek-ai/dsh-working-directory/types'
 // Type-only: loads the 'conversation.composer.stats.lead' declaration from ui-chat.
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 // Type-only: loads the 'conversation.question.header.lead' declaration from ui-user-questions.
