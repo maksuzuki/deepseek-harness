@@ -252,14 +252,28 @@ export class BasicCompactionEngine extends CompactionEngine {
         return next()
       }
       try {
-        const result = await this.compactIfNeeded(agent, 'pressure', signal)
+        const result = await this.withAutomaticContext(
+          agent,
+          { trigger: 'pre-step', turn, step },
+          () => this.compactIfNeeded(agent, 'pressure', signal),
+        )
         if (result !== null) logResult(result, 'step pressure')
       } catch (error: unknown) {
         if (error instanceof TargetPressureConfigError) {
           if (this.warnedPressureConfigTargets.has(error.targetKey)) return next()
           this.warnedPressureConfigTargets.add(error.targetKey)
         }
+        signal.throwIfAborted()
         const message = error instanceof Error ? error.message : String(error)
+        const code = error instanceof LlmError ? error.code
+          : error instanceof Error && 'code' in error ? error.code : undefined
+        if (code === 'MAX_TOKENS' || code === CONTEXT_WINDOW_EXCEEDED_CODE) {
+          throw new LlmError(
+            `Context compaction could not make the next request safe: ${message}`,
+            CONTEXT_WINDOW_EXCEEDED_CODE,
+            { cause: error },
+          )
+        }
         ctx.logger.warn(`step compaction failed: ${message}; continuing the turn`)
       }
       return next()
@@ -593,15 +607,6 @@ export class BasicCompactionEngine extends CompactionEngine {
     for (let attempt = 0; attempt <= spec.compactionRetries; attempt += 1) {
       const range = selectCompactableRange(agent.session, measurement, spec.retainTokens)
       if (range === null) {
-        if (result === null && context?.trigger !== 'model-switch') {
-          this.logPressureDecision(agent, target, context, {
-            decision: 'skip',
-            reason: 'no-safe-range',
-            ...policyLog,
-            ...this.measurementLog(measurement),
-          })
-          return null
-        }
         const fields = {
           decision: 'error',
           reason: 'no-safe-range',
@@ -620,7 +625,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       const compressibleTokens = range.selectedNodes.reduce((total, node) => total + node.tokens, 0)
       const neededTokens = measurement.totalTokens - spec.thresholdTokens + 1
       const selection = this.selectionLog(agent.session, range, compressibleTokens, neededTokens, attempt + 1)
-      if (compressibleTokens <= neededTokens && context?.trigger !== 'model-switch') {
+      if (compressibleTokens <= neededTokens) {
         const fields = {
           decision: 'error',
           reason: 'insufficient-compressible-tokens',

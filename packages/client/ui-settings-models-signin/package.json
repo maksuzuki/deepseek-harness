@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-settings-models-signin",
   "description": "Models-page provider sign-in: the Host Remote over the authorization seam and the provider-card section that lists, starts, watches, answers, and cancels one provider sign-in",
-  "version": "0.2.2-rc.5",
+  "version": "0.2.3-alpha.3",
   "publishConfig": {
     "access": "public"
   },

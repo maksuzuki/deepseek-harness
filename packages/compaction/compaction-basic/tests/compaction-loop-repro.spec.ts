@@ -665,7 +665,7 @@ describe('model-switch pressure before the step opens', () => {
     }
     const adapter = new class extends LlmAdapter {
       override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-        return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: provider === 'small' ? 300 : 100_000 } })
+        return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: provider === 'small' ? 760 : 100_000 } })
       }
 
       override async * stream(): AsyncIterable<StreamChunk> {

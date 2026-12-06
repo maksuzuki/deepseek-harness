@@ -33,7 +33,7 @@ Choose `dsh-compaction-basic` when a model-written summary fits your needs: you 
 
 ### What condensation looks like
 
-When condensation runs, the selected older span of the conversation is replaced by one summary message; recent history is untouched and the conversation continues from the summary. Condensation can be triggered automatically as token pressure builds, on demand, or over an explicit span; the result reports which history was condensed and the estimated tokens freed.
+When condensation runs, the selected older span of the conversation is replaced by one summary message; recent history is untouched and the conversation continues from the summary. Condensation can be triggered automatically as token pressure builds, on demand, or over an explicit span; the result reports which history was condensed and the estimated tokens freed. The shipped backend rejects automatic requests it cannot make safe, records pressure decisions without message content, and asks for a checkpoint of at most 2,000 output tokens; see the [backend reference](../compaction-basic/README.md).
 
 ### Turning condensation on
 
